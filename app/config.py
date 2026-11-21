@@ -1,0 +1,102 @@
+"""Central configuration, paths, model definitions, and clip warning helpers."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+APP_DIR = REPO_ROOT / "app"
+UI_DIR = APP_DIR / "ui"
+SHADERS_DIR = APP_DIR / "shaders"
+VIDEOS_DIR = REPO_ROOT / "videos"
+
+VDA_REPO = Path(r"D:\drifting-video\Video-Depth-Anything")
+VENV_PYTHON = VDA_REPO / ".venv" / "Scripts" / "python.exe"
+VENV_PYTHONW = VDA_REPO / ".venv" / "Scripts" / "pythonw.exe"
+
+CHECKPOINTS = {
+    "vits": VDA_REPO / "checkpoints" / "video_depth_anything_vits.pth",
+    "vitb": VDA_REPO / "checkpoints" / "video_depth_anything_vitb.pth",
+}
+
+MODEL_CONFIGS = {
+    "vits": {"encoder": "vits", "features": 64, "out_channels": [48, 96, 192, 384]},
+    "vitb": {"encoder": "vitb", "features": 128, "out_channels": [96, 192, 384, 768]},
+}
+
+MODEL_LABELS = {
+    "vits": "Small (rápido)",
+    "vitb": "Base (más detalle)",
+}
+
+# Elegido por el usuario el 2026-11-20 tras comparar Small y Base en el clip de los pinos.
+DEFAULT_MODEL = "vitb"
+
+SEED_CLIPS = [
+    Path(r"D:\drifting-video\clips\mixkit-50847-avance-bosque.mp4"),
+    Path(r"D:\drifting-video\clips\pexels-6304686-paneo-bosque.mp4"),
+]
+SEED_PHOTO = REPO_ROOT / "7076054_large_1609566191.jpg"
+
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+QUALITY = {
+    "low": (1, 1),
+    "medium": (6, 1),
+    "high": (10, 1),
+    "extra": (12, 2),
+    "ultra": (16, 3),
+    "max": (24, 5),
+}
+
+DEFAULT_SETTINGS = {
+    "melt": 0.045,
+    "speed": 0.22,
+    "breath": 0.02,
+    "scale": 4.5,
+    "shape": 1.0,
+    "depthAmt": 1.0,
+    "parallax": 0.012,
+    "invert": False,
+    "photoDuration": 15.0,
+}
+
+
+def available_models() -> list[str]:
+    """Return model keys whose checkpoint weights exist on disk, default model first."""
+    models = [m for m, p in CHECKPOINTS.items() if p.is_file()]
+    return sorted(models, key=lambda m: m != DEFAULT_MODEL)
+
+
+def compute_warnings(meta: dict) -> list[str]:
+    """Compute Spanish UI warnings for long, vertical, or high-resolution media."""
+    warnings: list[str] = []
+    kind = meta.get("kind")
+    width = int(meta.get("width") or 0)
+    height = int(meta.get("height") or 0)
+    duration = float(meta.get("duration") or 0.0)
+
+    if kind == "video":
+        if duration > 30.0:
+            est_vits = round(duration * 2.0)
+            est_vitb = round(duration * 4.5)
+            warnings.append(
+                f"El clip dura {duration:.1f} s (supera los 30 s recomendados). "
+                f"Tiempo estimado de profundidad: ~{est_vits} s con Small o ~{est_vitb} s con Base."
+            )
+        if height > width:
+            warnings.append(
+                f"Video vertical ({width}×{height}): se procesará y renderizará a su resolución vertical original."
+            )
+        if max(width, height) > 1920:
+            warnings.append(
+                f"Resolución mayor a 1080p ({width}×{height}): la profundidad se calcula con max_res=1280 "
+                "y el render final conserva la resolución original, por lo que tomará más tiempo."
+            )
+    elif kind == "photo" and max(width, height) > 4096:
+        warnings.append(
+            f"Foto de alta resolución ({width}×{height}): el render final saldrá con lado largo de 1920 px."
+        )
+
+    return warnings

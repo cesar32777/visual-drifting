@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Visual Drifting</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <aside id="ui">
+    <div class="brand">
+      <div class="brand-title">Visual Drifting</div>
+      <div class="brand-sub">Profundidad local &amp; WebGL2</div>
+    </div>
+
+    <section class="section">
+      <h2>Archivo / Biblioteca</h2>
+      <button type="button" id="importBtn" class="btn main">Cargar video o foto</button>
+      <div id="libraryList" class="library-list"></div>
+      <div id="warnings" class="warnings hidden"></div>
+    </section>
+
+    <section class="section">
+      <h2>Profundidad</h2>
+      <div class="row">
+        <label for="modelSel">
+          <span>Modelo</span>
+          <span id="depthBadge" class="badge pending">Sin calcular</span>
+        </label>
+        <select id="modelSel" class="full-select"></select>
+      </div>
+      <button type="button" id="calcDepthBtn" class="btn alt">Calcular profundidad</button>
+      <div id="depthJobBox" class="job-box hidden">
+        <div class="job-top">
+          <span id="depthJobMsg" class="job-msg"></span>
+          <span id="depthJobPct" class="job-pct">0%</span>
+        </div>
+        <div class="meter"><div id="depthBar"></div></div>
+        <div class="job-foot">
+          <span id="depthEta" class="job-eta"></span>
+          <button type="button" id="cancelDepthBtn" class="btn-mini danger hidden">Cancelar</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Efecto</h2>
+      <div id="sliders"></div>
+    </section>
+
+    <section class="section">
+      <h2>Rendimiento (vista previa)</h2>
+      <div class="row inline-row">
+        <label for="qSel"><span>Calidad</span>
+          <select id="qSel">
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high" selected>High</option>
+            <option value="extra">Extra</option>
+            <option value="ultra">Ultra</option>
+            <option value="max">Max</option>
+          </select>
+        </label>
+      </div>
+      <div class="row inline-row">
+        <label for="rSel"><span>Resolución de vista previa</span>
+          <select id="rSel">
+            <option value="0.25">25%</option>
+            <option value="0.5">50%</option>
+            <option value="0.75">75%</option>
+            <option value="1" selected>100%</option>
+            <option value="1.5">150%</option>
+            <option value="2">200%</option>
+          </select>
+        </label>
+      </div>
+      <div class="row readout-row"><span id="fps" class="readout">-- FPS</span></div>
+    </section>
+
+    <section class="section">
+      <h2>Mapa de profundidad</h2>
+      <div class="row check-row">
+        <label for="cView"><span>Ver mapa de profundidad</span><input type="checkbox" id="cView" /></label>
+      </div>
+      <div class="row check-row">
+        <label for="cInvert"><span>Invertir profundidad (claro = lejos)</span><input type="checkbox" id="cInvert" /></label>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Render final (MP4)</h2>
+      <p class="caption">Render final: calidad Max y resolución original (1920 px en fotos).</p>
+      <button type="button" id="renderBtn" class="btn main" disabled>Generar render final (MP4)</button>
+      <div id="renderJobBox" class="job-box hidden">
+        <div class="job-top">
+          <span id="renderJobMsg" class="job-msg"></span>
+          <span id="renderJobPct" class="job-pct">0%</span>
+        </div>
+        <div class="meter"><div id="renderBar" class="bar-emerald"></div></div>
+        <div class="job-foot">
+          <span id="renderEta" class="job-eta"></span>
+          <button type="button" id="cancelRenderBtn" class="btn-mini danger hidden">Cancelar</button>
+        </div>
+      </div>
+      <div id="rendersList" class="renders-list"></div>
+    </section>
+  </aside>
+
+  <main id="stage">
+    <div id="canvasWrap">
+      <canvas id="glcanvas"></canvas>
+      <div id="stageMessage" class="stage-message hidden"></div>
+    </div>
+
+    <div id="transport">
+      <button type="button" id="playPauseBtn" class="transport-btn" title="Reproducir / Pausar">Pausar</button>
+      <input type="range" id="timeScrubber" min="0" max="1" step="0.01" value="0" />
+      <span id="timeReadout" class="time-readout">00:00.0 / 00:00.0</span>
+    </div>
+
+    <div id="renderOverlay" class="render-overlay hidden">
+      <div class="render-overlay-head">
+        <div class="render-overlay-info">
+          <span class="badge ready">Render final</span>
+          <span id="renderTitle" class="render-title"></span>
+        </div>
+        <div class="render-overlay-actions">
+          <button type="button" id="openRenderFolderBtn" class="btn-mini">Abrir en carpeta</button>
+          <button type="button" id="backToPreviewBtn" class="btn-mini primary">Volver a vista previa</button>
+        </div>
+      </div>
+      <div class="render-player-wrap">
+        <video id="renderPlayer" controls autoplay loop playsinline></video>
+      </div>
+    </div>
+
+    <video id="packedVideo" class="hidden-media" loop muted playsinline preload="auto" crossorigin="anonymous"></video>
+    <video id="plainVideo" class="hidden-media" loop muted playsinline preload="auto" crossorigin="anonymous"></video>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

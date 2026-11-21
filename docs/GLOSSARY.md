@@ -59,7 +59,7 @@ El desplazamiento distinto de lo cercano y lo lejano que ya trae un clip por el 
 Vaivén de cámara inventado por el efecto; solo tiene sentido en fotos.
 _Avoid_: vaivén, paralaje 3D
 
-### Video
+### Entrada y modos
 
 **Clip**:
 El video de entrada, tal como lo entrega el usuario.
@@ -68,12 +68,24 @@ _Avoid_: video original, fuente, material
 **Clip de prueba**:
 Un clip elegido para evaluar el efecto, no para publicarse.
 
+**Foto**:
+Imagen fija de entrada a la que se aplica el visual drifting.
+_Avoid_: imagen, captura
+
+**Modo foto**:
+Modo de la aplicación para una foto fija; usa un único mapa de profundidad y conserva el paralaje sintético.
+
+**Modo video**:
+Modo de la aplicación para un clip; usa profundidad por cuadro y oculta el paralaje sintético.
+
+### Vista previa y render
+
 **Vista previa**:
 El clip con el efecto, visto mientras se ajustan los valores en tiempo real.
 _Avoid_: preview, editor
 
 **Render final**:
-El archivo de video que resulta de aplicar el efecto a un clip completo con los valores elegidos.
+El archivo de video (MP4) que resulta de aplicar el efecto a un clip completo o a una foto con los valores elegidos.
 _Avoid_: exportación, video procesado, salida
 
 **Vidrio de ducha**:

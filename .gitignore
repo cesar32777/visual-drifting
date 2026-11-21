@@ -1,0 +1,6 @@
+datos-uso/
+videos/
+__pycache__/
+*.pyc
+*.log
+VisualDrifting.exe

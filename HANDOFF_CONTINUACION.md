@@ -2,6 +2,8 @@
 
 Fecha: 2026-11-11. Estado al cierre de la sesión de evaluación e instalación. Sirve para retomar el trabajo en una sesión nueva.
 
+> **Actualización 2026-11-12:** las secciones "Siguiente paso" y "Skills sugeridas" quedaron sustituidas por [HANDOFF_APP_VIDEO.md](HANDOFF_APP_VIDEO.md). El resto (entorno, mediciones, correcciones) sigue vigente.
+
 ## Meta
 
 Llevar a video el efecto de *melting* con profundidad que hoy funciona sobre foto fija en [index.html](index.html). El usuario eligió Blender porque no tiene After Effects y quiere un entorno open source. Sus videos serán tanto de cámara fija como con movimiento (zoom, paralaje).

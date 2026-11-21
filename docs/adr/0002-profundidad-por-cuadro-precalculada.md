@@ -15,4 +15,5 @@ En video, la profundidad por cuadro se calcula antes de ver el efecto, con Video
 ## Consequences
 
 - El modelo (Small o Base) se elige comparando ambos con un clip de prueba. Base es CC-BY-NC: solo es válido mientras el uso sea no comercial.
+- Resultado (2026-11-20): el usuario comparó los dos render finales del clip de los pinos y eligió Base. Es el modelo por defecto (`DEFAULT_MODEL` en [app/config.py](../../app/config.py)); Small sigue disponible en el selector.
 - La profundidad del modelo es relativa y sin normalizar; hay que normalizarla por clip, no por cuadro.

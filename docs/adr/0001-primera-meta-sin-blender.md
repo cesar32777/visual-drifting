@@ -12,3 +12,4 @@ Blender solo se justifica por la compensación de cámara con tracking y por los
 
 - El entorno de Blender 5.3 y lo comprobado sobre su módulo `gpu` ([HANDOFF_CONTINUACION.md](../../HANDOFF_CONTINUACION.md)) quedan sin usar por ahora; no borrarlos.
 - Si el vidrio de ducha resulta inaceptable, la compensación de cámara se decide entonces, y Blender es una de las opciones.
+- Resultado (2026-11-20): el usuario vio el render final del clip de los pinos (cámara que avanza) y el vidrio de ducha no le molesta. No se construye compensación de cámara.
