@@ -64,7 +64,7 @@ Mismo video de ejemplo del repo (70 cuadros, 960×540), modelo Small, fp16. Una 
 - La profundidad de ambas variantes difiere en promedio un 0.004 % del rango (99 % de los píxeles por debajo del 0.05 %).
 - La causa de la lentitud original era la atención "ingenua" del repo, que construye la matriz completa. Sustituirla en memoria por `F.scaled_dot_product_attention` dio casi lo mismo que xformers (3,225 MiB y 1.6 s por bloque). Con xformers instalado esa sustitución ya no hace falta.
 - Extrapolación no medida: un minuto de video a 30 fps serían unos 2 minutos de inferencia.
-- Scripts de medición guardados en `D:\drifting-video\medicion\`: `medir_vram.py` (lanza `run.py` y reporta memoria y tiempo; con `--sdpa` aplica la sustitución) y `comparar_npz.py` (compara dos salidas de profundidad).
+- Scripts de medición en [herramientas/medicion/](herramientas/medicion/) (movidos desde `D:\drifting-video\medicion\` el 2026-11-21): `medir_vram.py` (lanza `run.py` y reporta memoria y tiempo; con `--sdpa` aplica la sustitución) y `comparar_npz.py` (compara dos salidas de profundidad).
 
 ## Correcciones a HANDOFF_BLENDER.md
 

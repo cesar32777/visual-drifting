@@ -32,9 +32,12 @@ MODEL_LABELS = {
 # Elegido por el usuario el 2026-11-20 tras comparar Small y Base en el clip de los pinos.
 DEFAULT_MODEL = "vitb"
 
+# Clips de prueba que se importan solos con la biblioteca vacía. La carpeta empieza con "_"
+# para que ningún id de la biblioteca (solo minúsculas, dígitos y guiones) choque con ella.
+SEED_CLIPS_DIR = VIDEOS_DIR / "_clips-prueba"
 SEED_CLIPS = [
-    Path(r"D:\drifting-video\clips\mixkit-50847-avance-bosque.mp4"),
-    Path(r"D:\drifting-video\clips\pexels-6304686-paneo-bosque.mp4"),
+    SEED_CLIPS_DIR / "mixkit-50847-avance-bosque.mp4",
+    SEED_CLIPS_DIR / "pexels-6304686-paneo-bosque.mp4",
 ]
 SEED_PHOTO = REPO_ROOT / "7076054_large_1609566191.jpg"
 

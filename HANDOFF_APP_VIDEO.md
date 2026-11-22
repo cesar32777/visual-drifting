@@ -84,7 +84,7 @@ Si Q29 se acepta, quedan sin efecto tres cosas que se discutieron para la versi�
 
 ## Clips de prueba descargados
 
-En `D:\drifting-video\clips\` (habrá que moverlos a `videos/` cuando exista). Los dos son 1920×1080, H.264.
+En `videos/_clips-prueba/` (fuera de git; movidos desde `D:\drifting-video\clips\` el 2026-11-21). La app los importa a la biblioteca cuando está vacía. Los dos son 1920×1080, H.264.
 
 | Archivo | Contenido | Duración | Cuadros/s | Audio | Fuente |
 |---|---|---|---|---|---|
