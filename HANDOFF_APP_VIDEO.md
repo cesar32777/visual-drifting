@@ -41,7 +41,7 @@ Primera meta: **un MP4 procesado con el efecto de visual drifting que se vea bie
 | Ruido pegado a la pantalla ("vidrio de ducha") | La primera prueba va sin compensar el movimiento de cámara. Según cómo se vea, se decide si se compensa. |
 | Clip de prueba | Con movimiento suave de cámara y profundidad. Se empieza con el de los pinos (ver "Clips"). |
 | Resultado en la aplicación | Al generar, el MP4 se reproduce ahí mismo. |
-| Archivos | El código va en git. Los videos importados, sus profundidades y los MP4 generados van en `videos/` dentro de la carpeta del repo, excluida de git. El entorno de Python y los modelos se quedan en `D:\drifting-video`, fuera de git. No usar el nombre `medios/`. |
+| Archivos | El código va en git. Los videos importados, sus profundidades y los MP4 generados van en `D:\drifting-video\videos` (`VIDEOS_DIR` en `app/config.py`; antes estaban en `videos/` dentro del repo, se movieron el 2026-11-22). Las pruebas generadas por agentes y sus encargos van en `D:\drifting-video\pruebas`. El entorno de Python y los modelos se quedan en `D:\drifting-video`, fuera de git. No usar el nombre `medios/`. |
 | Audio | Si el clip trae audio, el MP4 final lo conserva. Se le informó al usuario; no respondió. |
 | Forma de la aplicación (2026-11-15) | Aplicación de escritorio, **no aplicación web** (que no corra en el navegador). HTML para la interfaz sí está permitido; el usuario corrigió que nunca rechazó HTML. La tecnología concreta sigue abierta (Q36). |
 | Fotos (2026-11-15) | Las fotos entran en la misma aplicación; no se quedan fuera. |
@@ -84,7 +84,7 @@ Si Q29 se acepta, quedan sin efecto tres cosas que se discutieron para la versi�
 
 ## Clips de prueba descargados
 
-En `videos/_clips-prueba/` (fuera de git; movidos desde `D:\drifting-video\clips\` el 2026-11-21). La app los importa a la biblioteca cuando está vacía. Los dos son 1920×1080, H.264.
+En `D:\drifting-video\videos\_clips-prueba\` (fuera de git; movidos desde `D:\drifting-video\clips\` el 2026-11-21 y de `videos/` del repo a D: el 2026-11-22). La app los importa a la biblioteca cuando está vacía. Los dos son 1920×1080, H.264.
 
 | Archivo | Contenido | Duración | Cuadros/s | Audio | Fuente |
 |---|---|---|---|---|---|

@@ -36,11 +36,15 @@ const PARAMS = [
   ['parallax', 'Paralaje 3D sintético',        0,    0.05, 0.001, 0.012],
   // Geometry: geoAmt en 0 lo apaga
   ['geoAmt',    'Geometry (intensidad)',       0,    1,    0.01,  0],
-  ['geoScale',  'Tamaño del patrón',           1,    12,   0.1,   3.5],
+  ['geoScale',  'Tamaño del patrón',           1,    40,   0.1,   3.5],
   ['geoSpeed',  'Velocidad de cambio',         0,    2,    0.01,  0.5],
   ['geoColor',  'Variedad de color',           0,    2,    0.01,  0.7],
   ['geoDetail', 'Detalle del patrón',          1,    4,    0.1,   2],
   ['geoPulse',  'Pulsación',                   0,    1,    0.01,  0.3],
+  ['geoFuse',   'Fusión con la superficie',    0,    1,    0.01,  1],
+  ['geoSurf',   'Solo en superficies',         0,    1,    0.01,  1],
+  ['geoHex',    'Tesela hexagonal',            0,    1,    0.01,  0],
+  ['geoKal',    'Caleidoscopio de la textura', 0,    1,    0.01,  0],
 ];
 
 const DEFAULT_SETTINGS = {
@@ -58,7 +62,7 @@ const DEFAULT_SETTINGS = {
   geoSpeed: 0.5,
   geoColor: 0.7,
   geoDetail: 2,
-  geoPulse: 0.3,
+  geoPulse: 0.3, geoFuse: 1, geoSurf: 1, geoHex: 0, geoKal: 0,
 };
 
 const P = {};

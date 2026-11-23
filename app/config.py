@@ -8,7 +8,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = REPO_ROOT / "app"
 UI_DIR = APP_DIR / "ui"
 SHADERS_DIR = APP_DIR / "shaders"
-VIDEOS_DIR = REPO_ROOT / "videos"
+# Biblioteca (clips importados, profundidades, renders) fuera del repo: el repo solo guarda código.
+VIDEOS_DIR = Path(r"D:\drifting-video\videos")
 
 VDA_REPO = Path(r"D:\drifting-video\Video-Depth-Anything")
 VENV_PYTHON = VDA_REPO / ".venv" / "Scripts" / "python.exe"
@@ -70,6 +71,10 @@ DEFAULT_SETTINGS = {
     "geoColor": 0.7,
     "geoDetail": 2.0,
     "geoPulse": 0.3,
+    "geoFuse": 1.0,
+    "geoSurf": 1.0,
+    "geoHex": 0.0,
+    "geoKal": 0.0,
 }
 
 

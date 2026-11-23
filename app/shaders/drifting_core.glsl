@@ -16,7 +16,9 @@ uniform int   u_view;
 uniform int   u_steps;       // calidad: pasos de la búsqueda de oclusión
 uniform int   u_sub;         // calidad: subpasos de integración del flujo
 // Geometry: patrones sobre las superficies (u_geoAmt = 0 lo apaga por completo)
-uniform float u_geoAmt, u_geoScale, u_geoSpeed, u_geoColor, u_geoDetail, u_geoPulse;
+uniform float u_geoAmt, u_geoScale, u_geoSpeed, u_geoColor, u_geoDetail, u_geoPulse, u_geoFuse, u_geoSurf;
+uniform float u_geoHex;      // 0 = celdas en espejo con anillos, 1 = tesela hexagonal de rosetas que respeta las juntas
+uniform float u_geoKal;      // 0 = apagado, 1 = cada celda hexagonal es un caleidoscopio de la propia imagen
 
 vec2 muv(vec2 u) { return 1.0 - abs(mod(u, 2.0) - 1.0); }
 
@@ -91,6 +93,25 @@ vec2 trace(vec2 s, vec2 v0, float h) {
 vec3 geoPalette(float h) { return 0.5 + 0.5 * cos(6.2831853 * (h + vec3(0.0, 0.33, 0.67))); }
 // Giro fijo entre capas: evita que la retícula quede alineada con la pantalla
 const mat2 GEO_ROT = mat2(0.80, 0.60, -0.60, 0.80);
+const mat2 GEO_R30 = mat2(0.8660254, 0.5, -0.5, 0.8660254);
+
+// Roseta de una celda de la tesela hexagonal (paso 1 entre centros): distancia al centro de la
+// celda con seis pétalos (petal > 0 los apunta a las celdas vecinas, < 0 a los vértices). Vale lo
+// mismo a ambos lados del borde de la celda: las bandas pasan de una celda a la vecina sin dibujar
+// aristas.
+// Posición relativa al centro de la celda hexagonal más cercana (paso 1 entre centros; las
+// vecinas están a 0°, 60°, 120°...).
+vec2 geoHexCell(vec2 p) {
+  const vec2 S = vec2(1.0, 1.7320508);
+  vec4 c = floor(vec4(p, p - vec2(0.5, 1.0)) / S.xyxy) + 0.5;
+  vec4 hh = vec4(p - c.xy * S, p - (c.zw + 0.5) * S);
+  return dot(hh.xy, hh.xy) < dot(hh.zw, hh.zw) ? hh.xy : hh.zw;
+}
+float geoRosette(vec2 p, float petal) {
+  vec2 h = geoHexCell(p);
+  float d = length(h), cx = h.x / max(d, 1e-5), c2 = cx * cx;
+  return d * (1.0 + petal * (((32.0 * c2 - 48.0) * c2 + 18.0) * c2 - 1.0));   // cos(6·ángulo) sin atan
+}
 
 // Mosaico de celdas en espejo tendido sobre la escena. La profundidad hace dos cosas: achica
 // el dibujo en lo lejano y desfasa sus anillos, así el patrón se dobla con el relieve y se
@@ -99,39 +120,120 @@ vec3 geometry(vec3 base, vec2 q) {
   float t = u_time * u_geoSpeed, k = u_depthAmt;
   float D = depthAt(q, u_dfine + 2.0);              // relieve suavizado: el dibujo no se rompe en el follaje
   float Z = mix(1.0, mix(1.9, 0.8, D), k);          // lo lejano lleva el patrón más pequeño
-  vec2 p = GEO_ROT * ((q - 0.5) * vec2(u_aspect, 1.0) * Z * u_geoScale);
-  // deformación lenta del plano: el patrón cambia de forma sin repetirse
-  p += 0.10 * sin(p.yx * 1.7 + t * vec2(0.9, 1.1));
+  vec2 p0 = GEO_ROT * ((q - 0.5) * vec2(u_aspect, 1.0) * Z * u_geoScale);
 
-  float f = 0.0, hue = 0.0, amp = 1.0, tot = 0.0, pw = 0.0;
-  for (int i = 0; i < 4; i++) {
-    float on = clamp(u_geoDetail - float(i), 0.0, 1.0);   // capas de detalle, la última entra gradual
-    if (on <= 0.0) break;
-    vec2 c = abs(fract(p) - 0.5);                         // celda en espejo: simetría de caleidoscopio
-    // cada celda oscila entre círculo, cuadrado y rombo
-    float m = 0.5 + 0.5 * sin(t * 0.8 + float(i) * 1.7);
-    float v = mix(length(c), mix(max(c.x, c.y) * 1.3, (c.x + c.y) * 0.9, 0.5 + 0.5 * sin(t * 0.37)), m);
-    // anillos que salen del centro de la celda; la profundidad los desfasa
-    float r = sin(6.2831853 * (v * 2.5 - t * 0.35 + D * k * 1.5));
-    f += amp * on * r;
-    hue += amp * on * v;
-    tot += amp * on;
-    pw += amp * amp * on * on;
-    // la capa siguiente se dibuja dentro de la celda ya plegada: hereda su simetría
-    p = GEO_ROT * c * 2.3 + vec2(0.37, 0.11) + 0.20 * sin(t * 0.5 + float(i) + vec2(0.0, 1.6));
-    amp *= 0.6;
+  float f = 0.0, hue = 0.0, crease = 0.0;
+  if (u_geoHex < 1.0) {
+    // deformación lenta del plano: el patrón cambia de forma sin repetirse
+    vec2 p = p0 + 0.10 * sin(p0.yx * 1.7 + t * vec2(0.9, 1.1));
+    float amp = 1.0, tot = 0.0, pw = 0.0;
+    for (int i = 0; i < 4; i++) {
+      float on = clamp(u_geoDetail - float(i), 0.0, 1.0);   // capas de detalle, la última entra gradual
+      if (on <= 0.0) break;
+      vec2 c = abs(fract(p) - 0.5);                         // celda en espejo: simetría de caleidoscopio
+      // cada celda oscila entre círculo, cuadrado y rombo
+      float m = 0.5 + 0.5 * sin(t * 0.8 + float(i) * 1.7);
+      float v = mix(length(c), mix(max(c.x, c.y) * 1.3, (c.x + c.y) * 0.9, 0.5 + 0.5 * sin(t * 0.37)), m);
+      // anillos que salen del centro de la celda; la profundidad los desfasa
+      float r = sin(6.2831853 * (v * 2.5 - t * 0.35 + D * k * 1.5));
+      f += amp * on * r;
+      hue += amp * on * v;
+      tot += amp * on;
+      pw += amp * amp * on * on;
+      // la capa siguiente se dibuja dentro de la celda ya plegada: hereda su simetría
+      p = GEO_ROT * c * 2.3 + vec2(0.37, 0.11) + 0.20 * sin(t * 0.5 + float(i) + vec2(0.0, 1.6));
+      amp *= 0.6;
+    }
+    f /= max(sqrt(pw), 1e-4);                               // por energía: más capas no apagan el dibujo
+    hue /= max(tot, 1e-4);
+    crease = 1.0 - smoothstep(0.0, 0.08, abs(f));           // pliegues entre las bandas
   }
-  f /= max(sqrt(pw), 1e-4);                               // por energía: más capas no apagan el dibujo
-  hue /= max(tot, 1e-4);
+  if (u_geoHex > 0.0) {
+    // Tesela hexagonal de rosetas: plana a la pantalla y sin deformar, para que las celdas sean
+    // regulares. Cada capa de detalle es la malla anterior girada 30° y √3 veces más fina: sus
+    // rosetas caen sobre centros y vértices de la anterior y el dibujo sigue siendo una sola tesela.
+    mat2 M = u_geoScale * GEO_ROT;
+    vec2 pf = (q - 0.5) * vec2(u_aspect, 1.0);
+    float px = fwidth(v_uv.y);                              // alto de un píxel
+    float fh = 0.0, hh = 0.0, amp = 1.0, tot = 0.0, pw = 0.0;
+    for (int i = 0; i < 4; i++) {
+      float cells = length(M[0]);
+      // una capa con celdas de pocos píxeles solo daría moaré: se apaga
+      float on = clamp(u_geoDetail - float(i), 0.0, 1.0) * (1.0 - smoothstep(0.10, 0.25, cells * px));
+      if (on > 0.0) {
+        // los pétalos de cada roseta giran entre las vecinas y los vértices
+        float v = geoRosette(M * pf, 0.22 * sin(t * 0.8 + float(i) * 1.7));
+        fh += amp * on * sin(6.2831853 * (v * 2.0 - t * 0.35));   // anillos que salen del centro
+        hh += amp * on * v;
+        tot += amp * on;
+        pw += amp * amp * on * on;
+      }
+      M = 1.7320508 * GEO_R30 * M;
+      amp *= 0.6;
+    }
+    f = mix(f, fh / max(sqrt(pw), 1e-4), u_geoHex);
+    hue = mix(hue, hh / max(tot, 1e-4), u_geoHex);
+    crease *= 1.0 - u_geoHex;                               // sin pliegues: la roseta no lleva líneas
+  }
 
   float line = smoothstep(0.05, 0.45, f);                 // bandas del patrón; entre ellas se ve la imagen
   // Pulsación: una onda de brillo que recorre la escena de cerca a lejos
   float pulse = 0.5 + 0.5 * sin(6.2831853 * (u_time * 0.4 - Z * 0.9));
-  line *= mix(1.0, pulse, u_geoPulse);
-
+  // Superficie: el patrón solo se asienta donde la profundidad es lisa (suelo, troncos, muros).
+  // En las siluetas y en el follaje suelto la profundidad fina se aparta de su promedio local,
+  // y el fondo más lejano (cielo) queda fuera.
+  float rough = abs(depthAt(q, u_dfine) - depthAt(q, u_dfine + 3.0));
+  float surf = (1.0 - smoothstep(0.02, 0.07, rough)) * smoothstep(0.04, 0.30, D);
+  if (u_geoHex > 0.0) {
+    // Juntas: la tesela se queda dentro de cada pieza de la textura. Una junta de ladrillo o una
+    // grieta es una línea fina cuya luminancia se aparta de su promedio local; ahí no hay patrón.
+    float jl = max(u_lod - 1.5, 0.0);
+    float joint = abs(luma(textureLod(u_tex, muv(q), jl).rgb) - luma(textureLod(u_tex, muv(q), jl + 2.0).rgb));
+    surf *= 1.0 - u_geoHex * smoothstep(0.05, 0.12, joint);
+  }
+  float a = u_geoAmt * mix(1.0, pulse, u_geoPulse) * mix(1.0, surf, u_geoSurf);
   vec3 tint = geoPalette(t * 0.07 + u_geoColor * (hue * 1.6 + f * 0.25 + D * 0.5));
-  vec3 lit = base * (0.35 + 1.9 * tint) + tint * 0.22;    // tiñe la superficie y le suma brillo propio
-  return mix(base, lit, clamp(u_geoAmt * line, 0.0, 1.0));
+
+  // a) Velo de color: tiñe la superficie y le suma brillo propio
+  vec3 veil = mix(base, base * (0.35 + 1.9 * tint) + tint * 0.22, clamp(a * line, 0.0, 1.0));
+
+  // b) Fundido con la superficie: el patrón es un relieve de la propia textura. Una luz rasante
+  //    le saca brillos y sombras, y los pliegues finos lo oscurecen; el color sigue siendo el
+  //    de la imagen, apenas inclinado hacia el tono del patrón.
+  vec2 g = vec2(dFdx(f) / dFdx(v_uv.x), dFdy(f) / dFdy(v_uv.y)); // pendiente por unidad de UV: no depende de la resolución
+  vec3 nrm = normalize(vec3(-g * (0.02 / u_geoScale), 1.0));
+  const vec3 GEO_LIGHT = vec3(-0.50, -0.60, 0.62);
+  float rel = clamp(dot(nrm, GEO_LIGHT) / GEO_LIGHT.z, 0.5, 1.6);   // 1 = plano, >1 cara iluminada, <1 en sombra
+  vec3 fused = base * max(1.0 + a * (0.55 * (rel - 1.0) + 0.7 * (line - 0.4) - 0.4 * crease), 0.0);
+  if (u_geoHex > 0.0) {
+    // Roseta: las bandas aclaran y oscurecen por gamma. Los tonos salen de la propia imagen (lo
+    // claro se va a su tono pálido y lo oscuro se satura) en vez de quemarse hacia el blanco.
+    vec3 tonal = pow(max(base, 0.0), vec3(exp2(-1.4 * a * (line - 0.55)))) * (1.0 + 0.25 * a * (rel - 1.0));
+    fused = mix(fused, tonal, u_geoHex);
+  }
+  fused *= mix(vec3(1.0), 0.6 + 0.8 * tint, clamp(0.6 * u_geoColor * a * line, 0.0, 1.0));
+
+  vec3 res = mix(veil, fused, u_geoFuse);
+
+  // c) Caleidoscopio de la textura: dentro de cada celda hexagonal la imagen se lee en espejo de
+  //    seis ejes alrededor del centro de la celda, así la propia corteza o tierra forma la roseta
+  //    con sus colores. Sustituye al patrón de bandas (sin velo ni líneas); hacia el borde de la
+  //    celda vuelve a la imagen para no dibujar la malla. Sigue a "Solo en superficies", al corte
+  //    en juntas y a la pulsación.
+  if (u_geoKal > 0.0) {
+    mat2 M = u_geoScale * GEO_ROT;
+    vec2 P = M * ((q - 0.5) * vec2(u_aspect, 1.0));
+    vec2 h = geoHexCell(P);
+    float ang = atan(h.y, h.x) - t * 0.15, r = length(h);   // los ejes giran despacio
+    ang = mod(ang, 1.0471976);                               // sector de 60°
+    ang = min(ang, 1.0471976 - ang) + t * 0.15;              // espejo dentro del sector
+    vec2 qs = 0.5 + inverse(M) * (P - h + r * vec2(cos(ang), sin(ang))) / vec2(u_aspect, 1.0);
+    vec3 kal = textureGrad(u_tex, muv(qs), dFdx(v_uv), dFdy(v_uv)).rgb;
+    vec3 ah = abs(vec3(h.x, dot(h, vec2(0.5, 0.8660254)), dot(h, vec2(-0.5, 0.8660254))));
+    float edge = 1.0 - smoothstep(0.40, 0.50, max(ah.x, max(ah.y, ah.z)));   // 0.5 = borde de la celda
+    res = mix(res, mix(base, kal, clamp(a, 0.0, 1.0) * edge), u_geoKal);
+  }
+  return res;
 }
 
 void main() {
