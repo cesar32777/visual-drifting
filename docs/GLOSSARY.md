@@ -30,6 +30,14 @@ _Avoid_: ruido (para este concepto), remolinos
 La parte del flujo que corre a lo largo de los contornos de la imagen y de los cambios de profundidad.
 _Avoid_: contornos, bordes
 
+**Geometry**:
+Patrones de formas simétricas y colores tendidos sobre las superficies de la escena, que cambian de forma y de color con el tiempo. Es un efecto aparte del visual drifting: se dibuja encima de la imagen ya derretida y con intensidad 0 no existe. El nombre es el de PsychonautWiki.
+_Avoid_: patrones, mandalas, fractales, filtro
+
+**Pulsación**:
+Onda de brillo que recorre los patrones de Geometry de lo cercano a lo lejano. No mueve la imagen; eso es la respiración.
+_Avoid_: pulso, latido, respiración (para este concepto)
+
 ### Profundidad
 
 **Profundidad**:

@@ -63,6 +63,13 @@ DEFAULT_SETTINGS = {
     "parallax": 0.012,
     "invert": False,
     "photoDuration": 15.0,
+    # Geometry (geoAmt = 0 lo apaga)
+    "geoAmt": 0.0,
+    "geoScale": 3.5,
+    "geoSpeed": 0.5,
+    "geoColor": 0.7,
+    "geoDetail": 2.0,
+    "geoPulse": 0.3,
 }
 
 

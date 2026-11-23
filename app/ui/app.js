@@ -34,6 +34,13 @@ const PARAMS = [
   ['shape',    'Seguir formas y contornos',    0,    2,    0.01,  1],
   ['depthAmt', 'Influencia de la profundidad', 0,    1,    0.01,  1],
   ['parallax', 'Paralaje 3D sintético',        0,    0.05, 0.001, 0.012],
+  // Geometry: geoAmt en 0 lo apaga
+  ['geoAmt',    'Geometry (intensidad)',       0,    1,    0.01,  0],
+  ['geoScale',  'Tamaño del patrón',           1,    12,   0.1,   3.5],
+  ['geoSpeed',  'Velocidad de cambio',         0,    2,    0.01,  0.5],
+  ['geoColor',  'Variedad de color',           0,    2,    0.01,  0.7],
+  ['geoDetail', 'Detalle del patrón',          1,    4,    0.1,   2],
+  ['geoPulse',  'Pulsación',                   0,    1,    0.01,  0.3],
 ];
 
 const DEFAULT_SETTINGS = {
@@ -46,6 +53,12 @@ const DEFAULT_SETTINGS = {
   parallax: 0.012,
   invert: false,
   photoDuration: 15,
+  geoAmt: 0,
+  geoScale: 3.5,
+  geoSpeed: 0.5,
+  geoColor: 0.7,
+  geoDetail: 2,
+  geoPulse: 0.3,
 };
 
 const P = {};
@@ -583,9 +596,15 @@ function frameLoop(now) {
 function buildEffectSliders() {
   const container = $('sliders');
   container.innerHTML = '';
+  let geoHead = null;
 
   for (const [key, label, min, max, step, value] of PARAMS) {
     P[key] = value;
+    if (key === 'geoAmt') {
+      geoHead = document.createElement('h2');
+      geoHead.textContent = 'Geometry';
+      container.appendChild(geoHead);
+    }
     const row = document.createElement('div');
     row.className = 'row';
     row.innerHTML = `<label for="s_${key}"><span>${label}</span><span>${value}</span></label>
@@ -622,7 +641,7 @@ function buildEffectSliders() {
   sliderInputs.photoDuration = durInput;
   sliderReadouts.photoDuration = durReadout;
   sliderRows.photoDuration = durRow;
-  container.appendChild(durRow);
+  container.insertBefore(durRow, geoHead);   // queda con los ajustes generales, antes de Geometry
 }
 
 function collectCurrentSettings() {
