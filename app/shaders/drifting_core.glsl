@@ -282,10 +282,14 @@ void main() {
   vec2 dx = dFdx(v_uv), dy = dFdy(v_uv);
   vec3 colA = textureGrad(u_tex, muv(s + oA), dx, dy).rgb;
   vec3 colB = textureGrad(u_tex, muv(s + oB), dx, dy).rgb;
+  // 5. Efectos texturales antes del drifting (ADR 0005): Geometry se pinta sobre cada fase en su
+  //    coordenada de origen, antes de mezclarlas. El patrón queda en la textura y el drifting lo
+  //    arrastra y lo deforma igual que a la foto.
+  if (u_geoAmt > 0.0) {
+    colA = geometry(colA, s + oA);
+    colB = geometry(colB, s + oB);
+  }
   float wA = 0.5 - 0.5 * cos(phA * 6.2831853);
   vec3 col = mix(colB, colA, wA);
-  // 5. Geometry: una sola lectura en un punto que acompaña al flujo (la mezcla de las dos
-  //    fases es continua), así el patrón ondula con la imagen sin duplicarse.
-  if (u_geoAmt > 0.0) col = geometry(col, s + 0.5 * mix(oB, oA, wA));
   outColor = vec4(col, 1.0);
 }
