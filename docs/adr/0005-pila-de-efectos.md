@@ -1,0 +1,25 @@
+---
+status: accepted
+---
+
+# Los efectos se aplican en una pila de orden fijo: texturales, drifting, lente
+
+El motor aplica los efectos en tres bloques y siempre en este orden:
+
+1. **Texturales:** Geometry (con su aparecer y desaparecer entero), colores y color shifting. Se pegan a las superficies de la imagen.
+2. **Visual drifting:** deforma todo lo anterior, imagen y patrones juntos.
+3. **Lente:** aberración cromática y desenfoque radial en los bordes del cuadro. Son efectos de cámara y no se derriten.
+
+Cada efecto se puede encender y apagar por separado. La salida sigue siendo un solo render final en MP4. Decidido el 2026-11-23 en el grilling de Geometry.
+
+Hasta este ADR, Geometry se dibujaba después del drifting, encima de la imagen ya derretida, y por eso el patrón no se deformaba con el flujo. Para invertirlo, los efectos texturales se evalúan en la coordenada de la imagen original de la que el drifting toma el color, dentro de la misma pasada del shader.
+
+## Considered Options
+
+- **Geometry encima de la imagen derretida (lo que había):** descartado. El patrón queda plano sobre la pantalla y no participa del derretido.
+- **Renderizar cada efecto como capa aparte y componer en otro programa:** fuera por ahora. Se retoma solo si hace falta componer fuera del motor.
+
+## Consequences
+
+- Los efectos texturales se calculan una vez por cada fase del flujo, no una vez por píxel. Costo sin medir.
+- Todo efecto nuevo declara en qué bloque vive.

@@ -1,0 +1,27 @@
+---
+status: accepted
+---
+
+# Blender entrega un pase UV y comparte el mismo shader; el render final sale de nuestro motor
+
+Para que Geometry tome la perspectiva del suelo y las paredes y se quede pegado a ellas cuando la cámara se mueve hace falta conocer la cámara. En las tomas con cámara en movimiento, Blender hace el tracking, arma la cámara 3D y en su escena se colocan los planos (suelo, paredes). De Blender sale un **pase UV** por cuadro: por cada píxel, qué punto de cada plano se ve ahí. Nuestro motor dibuja Geometry con esas coordenadas en lugar de las de pantalla y aplica después el drifting y la lente ([0005](0005-pila-de-efectos.md)). Decidido el 2026-11-23.
+
+Funciona con y sin Blender:
+
+- **Sin Blender:** el motor usa la profundidad para el escorzo (acostar el patrón en el suelo), sin anclaje.
+- **Con pase UV:** la app carga el pase junto a la toma y los sliders se mueven con vista previa en tiempo real sobre la perspectiva de Blender.
+- **Add-on de Blender:** muestra y ajusta los bloques texturales sobre los planos trackeados, con los mismos sliders. Lee el mismo `app/shaders/drifting_core.glsl` con una envoltura para el módulo `gpu`; no hay copia del patrón. El drifting y la lente se aplican después en nuestra app, porque Blender 5.3 no genera mipmaps y «seguir formas» los necesita.
+
+Los valores de los sliders se guardan en el mismo `meta.json` del elemento, los mueva la app o el add-on.
+
+## Considered Options
+
+- **Pasar el shader entero a Blender y renderizar ahí:** descartado. Dos copias del patrón que mantener iguales, y los mipmaps habría que rehacerlos.
+- **Exportar Geometry como video plano con transparencia y pegarlo en Blender como capa 3D:** descartado como camino principal. La capa no ve la imagen de debajo y pierde la fusión con la superficie, la máscara de superficie y las piezas. Queda como atajo.
+- **Blender exporta cámara y planos y el motor hace la proyección:** equivalente al pase UV, pero mete matemáticas de cámara en el motor.
+- **Compensación por flujo óptico acumulado:** probada el 2026-11-22 y descartada; a los 5 s el 42 % del cuadro tenía más de 20 px de error.
+
+## Consequences
+
+- Orden de construcción: primero tracking y pase UV cargado en la app; después el add-on.
+- Sin verificar: que el cuerpo del shader compile en el módulo `gpu` de Blender 5.3 con solo cambiar las declaraciones, y que Blender exporte el pase UV con la precisión necesaria.

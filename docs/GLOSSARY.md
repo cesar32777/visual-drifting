@@ -31,12 +31,52 @@ La parte del flujo que corre a lo largo de los contornos de la imagen y de los c
 _Avoid_: contornos, bordes
 
 **Geometry**:
-Patrones de formas simétricas y colores tendidos sobre las superficies de la escena, que cambian de forma y de color con el tiempo. Es un efecto aparte del visual drifting: se dibuja encima de la imagen ya derretida y con intensidad 0 no existe. El nombre es el de PsychonautWiki.
+Patrones de formas simétricas y colores tendidos sobre las superficies de la escena, que cambian de forma y de color con el tiempo. Es un efecto aparte del visual drifting y con intensidad 0 no existe. Es un efecto textural: va antes del drifting en la pila de efectos y el drifting lo deforma (decidido el 2026-11-23; hasta entonces se dibujaba encima de la imagen ya derretida). El nombre es el de PsychonautWiki.
 _Avoid_: patrones, mandalas, fractales, filtro
 
 **Pulsación**:
 Onda de brillo que recorre los patrones de Geometry de lo cercano a lo lejano. No mueve la imagen; eso es la respiración.
 _Avoid_: pulso, latido, respiración (para este concepto)
+
+**Fusión con la superficie**:
+Cuánto se pinta Geometry con los colores y el relieve de la propia textura en lugar de como un velo de color encima.
+_Avoid_: mezcla, opacidad
+
+**Máscara de superficie**:
+Qué tanto un punto cuenta como superficie donde puede asentarse Geometry: lisa y cercana sí; siluetas, follaje suelto y fondo lejano no. La activa el slider «Solo en superficies».
+_Avoid_: máscara (sola), recorte
+
+**Pieza**:
+Una unidad de la textura con contorno cerrado y contraste suficiente: un ladrillo, una losa, una placa de corteza, una hoja grande, una nube. Cada pieza lleva su propia figura de Geometry, igual a la de las demás piezas; donde no hay piezas, el patrón es continuo sobre el plano.
+_Avoid_: celda (para este concepto), bloque, segmento
+
+**Mapa de piezas**:
+Por cada cuadro, a qué pieza pertenece cada píxel, con el centro y la orientación de cada pieza. Se precalcula en Python, como la profundidad.
+_Avoid_: segmentación, máscaras
+
+**Simetría**:
+El número de espejos de la figura dentro de cada pieza (3, 4, 6 u 8), o automática si cambia con el tiempo. Reemplaza a la tesela hexagonal y al caleidoscopio de la textura.
+_Avoid_: caleidoscopio, tesela
+
+**Escorzo**:
+Que Geometry se acueste en la perspectiva de la superficie (el suelo se aleja y el patrón se encoge con él) en lugar de quedar de frente a la pantalla.
+_Avoid_: perspectiva (sola), deformación
+
+**Anclaje**:
+Que Geometry se quede pegado a la superficie cuando la cámara se mueve, en lugar de quedar fijo en la pantalla. Requiere tracking.
+_Avoid_: compensación de cámara (esa es para el flujo), tracking
+
+### Pila de efectos
+
+**Pila de efectos**:
+El orden fijo en que el motor aplica los efectos: texturales (Geometry, colores, color shifting), luego visual drifting, luego lente (aberración cromática, desenfoque radial). Cada efecto se enciende y apaga por separado.
+_Avoid_: capas, cadena, pipeline
+
+**Efecto textural**:
+Un efecto que se pega a las superficies de la imagen y que el visual drifting deforma.
+
+**Efecto de lente**:
+Un efecto de cámara que va después del visual drifting y no se derrite.
 
 ### Profundidad
 
@@ -103,3 +143,13 @@ _Avoid_: ruido pegado, ruido fijo
 **Compensación de cámara**:
 Hacer que el flujo viaje con la escena cuando la cámara se mueve, para eliminar el vidrio de ducha.
 _Avoid_: anclaje, tracking (para este concepto)
+
+### Blender
+
+**Pase UV**:
+Secuencia que Blender entrega por cuadro y que dice, por cada píxel, qué punto de cada plano trackeado (suelo, pared) se ve ahí. El motor dibuja Geometry con esas coordenadas para lograr escorzo y anclaje.
+_Avoid_: UV map, pase de vectores
+
+**Plano trackeado**:
+Un plano (suelo, pared) colocado en la escena de Blender sobre la cámara reconstruida por tracking.
+_Avoid_: proxy, geometría proxy
