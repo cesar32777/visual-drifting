@@ -75,6 +75,7 @@ DEFAULT_SETTINGS = {
     "geoSurf": 1.0,
     "geoHex": 0.0,
     "geoKal": 0.0,
+    "geoPersp": 1.0,
 }
 
 

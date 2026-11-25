@@ -19,6 +19,7 @@ uniform int   u_sub;         // calidad: subpasos de integración del flujo
 uniform float u_geoAmt, u_geoScale, u_geoSpeed, u_geoColor, u_geoDetail, u_geoPulse, u_geoFuse, u_geoSurf;
 uniform float u_geoHex;      // 0 = celdas en espejo con anillos, 1 = tesela hexagonal de rosetas que respeta las juntas
 uniform float u_geoKal;      // 0 = apagado, 1 = cada celda hexagonal es un caleidoscopio de la propia imagen
+uniform float u_geoPersp;    // escorzo: 0 = bandas de frente a la pantalla, 1 = acostadas en la superficie 3D
 
 vec2 muv(vec2 u) { return 1.0 - abs(mod(u, 2.0) - 1.0); }
 
@@ -113,6 +114,48 @@ float geoRosette(vec2 p, float petal) {
   return d * (1.0 + petal * (((32.0 * c2 - 48.0) * c2 + 18.0) * c2 - 1.0));   // cos(6·ángulo) sin atan
 }
 
+// Bandas de celdas en espejo con anillos sobre el plano p0; ph desfasa los anillos. No usa derivadas
+// de pantalla, así se puede evaluar dentro de ramas (un plano por rama en el escorzo). cpp = celdas
+// de la capa 0 por píxel: una capa con celdas de pocos píxeles solo daría moaré y se apaga; con
+// cpp = 0 no se apaga ninguna. Devuelve x = bandas, y = tono.
+vec2 geoBands(vec2 p0, float t, float ph, float cpp) {
+  // deformación lenta del plano: el patrón cambia de forma sin repetirse
+  vec2 p = p0 + 0.10 * sin(p0.yx * 1.7 + t * vec2(0.9, 1.1));
+  float f = 0.0, hue = 0.0, amp = 1.0, tot = 0.0, pw = 0.0;
+  for (int i = 0; i < 4; i++) {
+    // capas de detalle, la última entra gradual
+    float on = clamp(u_geoDetail - float(i), 0.0, 1.0) * (1.0 - smoothstep(0.10, 0.25, cpp));
+    if (on <= 0.0) break;
+    vec2 c = abs(fract(p) - 0.5);                         // celda en espejo: simetría de caleidoscopio
+    // cada celda oscila entre círculo, cuadrado y rombo
+    float m = 0.5 + 0.5 * sin(t * 0.8 + float(i) * 1.7);
+    float v = mix(length(c), mix(max(c.x, c.y) * 1.3, (c.x + c.y) * 0.9, 0.5 + 0.5 * sin(t * 0.37)), m);
+    // anillos que salen del centro de la celda; la profundidad los desfasa
+    float r = sin(6.2831853 * (v * 2.5 - t * 0.35 + ph));
+    f += amp * on * r;
+    hue += amp * on * v;
+    tot += amp * on;
+    pw += amp * amp * on * on;
+    // la capa siguiente se dibuja dentro de la celda ya plegada: hereda su simetría
+    p = GEO_ROT * c * 2.3 + vec2(0.37, 0.11) + 0.20 * sin(t * 0.5 + float(i) + vec2(0.0, 1.6));
+    amp *= 0.6;
+    cpp *= 2.3;
+  }
+  return vec2(f / max(sqrt(pw), 1e-4), hue / max(tot, 1e-4));   // por energía: más capas no apagan el dibujo
+}
+
+// Escorzo: la profundidad es disparidad relativa (1 = cerca) sin escala conocida. Se supone que el
+// fondo (D = 0) tiene disparidad GEO_FAR respecto de lo cercano, así queda 3 veces más lejos (con
+// 0.15 el suelo se alargaba tanto que el patrón se volvía diminuto), y un campo vertical de unos
+// 60° (distancia focal GEO_FOCAL, en altos de imagen).
+const float GEO_FAR = 0.5, GEO_FOCAL = 0.866;
+// Punto 3D bajo el píxel uv con profundidad d (cámara mirando a +z). Su distancia vale lo mismo que
+// la escala Z del patrón de frente en lo más cercano (0.8) y en el fondo es 3 veces mayor.
+vec3 geoPos(vec2 uv, float d) {
+  float z = mix(1.0, 0.8 * (1.0 + GEO_FAR) / (d + GEO_FAR), u_depthAmt);
+  return z * vec3((uv - 0.5) * vec2(u_aspect, 1.0), GEO_FOCAL);
+}
+
 // Mosaico de celdas en espejo tendido sobre la escena. La profundidad hace dos cosas: achica
 // el dibujo en lo lejano y desfasa sus anillos, así el patrón se dobla con el relieve y se
 // corta en las siluetas en vez de quedar como un velo plano delante de la imagen.
@@ -124,28 +167,40 @@ vec3 geometry(vec3 base, vec2 q) {
 
   float f = 0.0, hue = 0.0, crease = 0.0;
   if (u_geoHex < 1.0) {
-    // deformación lenta del plano: el patrón cambia de forma sin repetirse
-    vec2 p = p0 + 0.10 * sin(p0.yx * 1.7 + t * vec2(0.9, 1.1));
-    float amp = 1.0, tot = 0.0, pw = 0.0;
-    for (int i = 0; i < 4; i++) {
-      float on = clamp(u_geoDetail - float(i), 0.0, 1.0);   // capas de detalle, la última entra gradual
-      if (on <= 0.0) break;
-      vec2 c = abs(fract(p) - 0.5);                         // celda en espejo: simetría de caleidoscopio
-      // cada celda oscila entre círculo, cuadrado y rombo
-      float m = 0.5 + 0.5 * sin(t * 0.8 + float(i) * 1.7);
-      float v = mix(length(c), mix(max(c.x, c.y) * 1.3, (c.x + c.y) * 0.9, 0.5 + 0.5 * sin(t * 0.37)), m);
-      // anillos que salen del centro de la celda; la profundidad los desfasa
-      float r = sin(6.2831853 * (v * 2.5 - t * 0.35 + D * k * 1.5));
-      f += amp * on * r;
-      hue += amp * on * v;
-      tot += amp * on;
-      pw += amp * amp * on * on;
-      // la capa siguiente se dibuja dentro de la celda ya plegada: hereda su simetría
-      p = GEO_ROT * c * 2.3 + vec2(0.37, 0.11) + 0.20 * sin(t * 0.5 + float(i) + vec2(0.0, 1.6));
-      amp *= 0.6;
+    vec2 fh;
+    if (u_geoPersp <= 0.0) {
+      fh = geoBands(p0, t, D * k * 1.5, 0.0);               // de frente a la pantalla
+    } else {
+      // Escorzo: el punto se reconstruye en 3D desde la profundidad y las bandas se tienden sobre
+      // el plano al que más se parece su superficie (proyección triplanar): suelo (xz), cara de
+      // frente (xy) o cara lateral (zy). Así el suelo se aleja y el patrón se encoge con él.
+      // Valores intermedios llevan las coordenadas de cada plano desde las de frente (p0) hacia las
+      // tendidas: con poco escorzo todos los planos dibujan casi el mismo patrón y no se ve doble.
+      float lodN = u_dfine + 3.0;                           // normal de una profundidad más suave aún
+      vec2 e = u_dtexel * exp2(lodN);
+      vec2 ex = vec2(e.x, 0.0), ey = vec2(0.0, e.y);
+      vec3 dPx = geoPos(q + ex, depthAt(q + ex, lodN)) - geoPos(q - ex, depthAt(q - ex, lodN));
+      vec3 dPy = geoPos(q + ey, depthAt(q + ey, lodN)) - geoPos(q - ey, depthAt(q - ey, lodN));
+      vec3 n = abs(normalize(cross(dPx, dPy)));
+      vec3 w = max(n - 0.3, 0.0);                           // reparto entre planos, con poca zona mezclada
+      w *= w;
+      w /= w.x + w.y + w.z;
+      vec3 P = geoPos(q, D) * u_geoScale;
+      // la distancia avanza en el mismo sentido que el eje de pantalla que reemplaza (en el suelo,
+      // hacia arriba es más lejos): si no, al mezclar con p0 un eje se anula y el patrón se pliega
+      vec2 cF = mix(p0, GEO_ROT * P.xy, u_geoPersp);
+      vec2 cG = mix(p0, GEO_ROT * vec2(P.x, P.z * sign(dPy.z)) + vec2(3.7, 1.3), u_geoPersp);
+      vec2 cS = mix(p0, GEO_ROT * vec2(P.z * sign(dPx.z), P.y) + vec2(7.1, 5.9), u_geoPersp);
+      // celdas por píxel de cada plano (fuera de las ramas: las derivadas no valen dentro)
+      vec3 cpp = vec3(length(fwidth(cS)), length(fwidth(cG)), length(fwidth(cF)));
+      float ph = D * k * 1.5;
+      fh = vec2(0.0);
+      if (w.z > 0.0) fh += w.z * geoBands(cF, t, ph, cpp.z);
+      if (w.y > 0.0) fh += w.y * geoBands(cG, t, ph, cpp.y);
+      if (w.x > 0.0) fh += w.x * geoBands(cS, t, ph, cpp.x);
     }
-    f /= max(sqrt(pw), 1e-4);                               // por energía: más capas no apagan el dibujo
-    hue /= max(tot, 1e-4);
+    f = fh.x;
+    hue = fh.y;
     crease = 1.0 - smoothstep(0.0, 0.08, abs(f));           // pliegues entre las bandas
   }
   if (u_geoHex > 0.0) {

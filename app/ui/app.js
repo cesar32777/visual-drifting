@@ -43,6 +43,7 @@ const PARAMS = [
   ['geoPulse',  'Pulsación',                   0,    1,    0.01,  0.3],
   ['geoFuse',   'Fusión con la superficie',    0,    1,    0.01,  1],
   ['geoSurf',   'Solo en superficies',         0,    1,    0.01,  1],
+  ['geoPersp',  'Escorzo',                     0,    1,    0.01,  1],
   ['geoHex',    'Tesela hexagonal',            0,    1,    0.01,  0],
   ['geoKal',    'Caleidoscopio de la textura', 0,    1,    0.01,  0],
 ];
@@ -62,7 +63,7 @@ const DEFAULT_SETTINGS = {
   geoSpeed: 0.5,
   geoColor: 0.7,
   geoDetail: 2,
-  geoPulse: 0.3, geoFuse: 1, geoSurf: 1, geoHex: 0, geoKal: 0,
+  geoPulse: 0.3, geoFuse: 1, geoSurf: 1, geoHex: 0, geoKal: 0, geoPersp: 1,
 };
 
 const P = {};
