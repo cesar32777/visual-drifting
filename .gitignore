@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 *.log
 VisualDrifting.exe
+.claude/worktrees/

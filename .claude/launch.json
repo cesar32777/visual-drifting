@@ -1,0 +1,14 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "vista-previa-ui",
+      "runtimeExecutable": "D:\\drifting-video\\Video-Depth-Anything\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": [
+        "-c",
+        "import sys, runpy; sys.path.insert(0, r'C:\\anticesar\\visual-drifting'); runpy.run_path(r'D:\\drifting-video\\pruebas\\2026-11-23-escorzo-sendero\\herramientas\\serve_ui.py', run_name='__main__')"
+      ],
+      "port": 8765
+    }
+  ]
+}
