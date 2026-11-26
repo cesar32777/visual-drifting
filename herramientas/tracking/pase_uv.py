@@ -1,11 +1,12 @@
-"""Tracking de cámara y pase UV de un plano con Blender 5.3 sin interfaz (ADR 0006).
+"""Tracking de cámara y pase UV de una superficie con Blender 5.3 sin interfaz (ADR 0006).
 
 Pasos:
   1. Carga el clip, detecta puntos en el primer y el último cuadro y los sigue (hacia adelante y atrás).
   2. Resuelve la cámara (refina la focal). Con --error-limpieza, borra puntos con error alto y vuelve a resolver.
   3. Ajusta un plano a la nube de puntos 3D con RANSAC (la pared o el suelo dominante).
-  4. Crea ese plano en la escena; su material emite (x, y, 1) en coordenadas locales del plano,
-     con el origen en una esquina para que sean positivas.
+  4. Crea la superficie en la escena: por defecto (--superficie malla) el plano subdividido y desplazado a lo
+     largo de su normal según los puntos 3D; con --superficie plano, el plano solo. Su material emite (x, y, 1)
+     en coordenadas locales del plano, con el origen en una esquina para que sean positivas.
   5. Renderiza con Cycles a 1 muestra y filtro casi nulo: por cada cuadro, un EXR de 32 bits con
      R = U, G = V (unidades de la escena), B = 1 donde se ve el plano, A = cobertura.
 
@@ -42,8 +43,9 @@ def args():
                          "solve (88 cámaras, 187 px); con --focal 930 --focal-fija --error-limpieza 2 dio el mejor solve (0,41 px)")
     ap.add_argument("--focal-fija", action="store_true", help="no refina la focal")
     ap.add_argument("--distorsion", action="store_true", help="refina la distorsión radial (el pase no la aplica)")
-    ap.add_argument("--superficie", choices=["plano", "malla"], default="plano",
-                    help="malla: el plano subdividido y desplazado por los puntos 3D (la pared no es un plano exacto)")
+    ap.add_argument("--superficie", choices=["plano", "malla"], default="malla",
+                    help="malla: el plano subdividido y desplazado por los puntos 3D (la pared no es un plano exacto); "
+                         "en ladrillo bajó el corrimiento contra el lienzo de piezas (p95 3,6 -> 2,7 px). plano: un solo plano")
     ap.add_argument("--solo-solve", action="store_true", help="no renderiza el pase")
     return ap.parse_args(argv)
 
@@ -194,7 +196,9 @@ def extension_plano(sc, cam, n_frames, c, n, ux, vy, w, h, d):
 def desplazamiento(puntos, c, n, ux, vy, d):
     """Función (u, v) -> desplazamiento a lo largo de la normal, suavizada con un núcleo gaussiano sobre los
     puntos 3D (sin los que se alejan más del 10 % de la distancia, que no son de esta superficie).
-    Sigma = 1,5 veces la separación mediana entre vecinos en el plano."""
+    Sigma = 1,5 veces la separación mediana entre vecinos en el plano. Lejos de los puntos tiende a la mediana
+    de los desplazamientos (un punto de peso fijo, el de uno a 2 sigma): si siguiera al punto más cercano, entre
+    dos puntos lejanos quedaría un escalón que en vista rasante es una pared de frente a la cámara."""
     off = (puntos - c) @ n
     ok = np.abs(off) < 0.1 * d
     uv = np.c_[(puntos - c) @ ux, (puntos - c) @ vy][ok]
@@ -202,11 +206,12 @@ def desplazamiento(puntos, c, n, ux, vy, d):
     dd = np.linalg.norm(uv[:, None] - uv[None], axis=2)
     np.fill_diagonal(dd, np.inf)
     sigma = 1.5 * float(np.median(dd.min(1)))
+    off_med, w_fondo = float(np.median(off)), math.exp(-2.0)
 
     def f(q):
         r2 = ((q[:, None, :] - uv[None]) ** 2).sum(2) / (2 * sigma ** 2)
-        wts = np.exp(-(r2 - r2.min(1, keepdims=True)))  # lejos de los puntos tiende al más cercano
-        return (wts @ off) / wts.sum(1)
+        wts = np.exp(-r2)
+        return (wts @ off + w_fondo * off_med) / (wts.sum(1) + w_fondo)
     return f, dict(puntos_malla=int(ok.sum()), sigma=round(sigma, 4),
                    desplazamiento_rel=[round(float(off.min() / d), 4), round(float(off.max() / d), 4)])
 
