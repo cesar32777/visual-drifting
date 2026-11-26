@@ -18,6 +18,7 @@ NO se agregan (quedan como id 0) y se mide la cobertura que se pierde.
 """
 
 import argparse
+import gc
 import json
 import os
 import shutil
@@ -222,13 +223,27 @@ def extraer_cuadros(clip, n, lado, carpeta):
     return cuadros
 
 
-def propagar(pred, estado, mascaras, n_max=None, guardar=None, ventana=20):
+def propagar(pred, estado, mascaras, n_max=None, guardar=None, ventana=20, registro=None, liberar_cada=0):
     """Propaga desde el cuadro 0. Libera la memoria de cuadros viejos (> ventana) para que la
-    VRAM no crezca con el largo del clip; SAM 2 solo mira los últimos 6 cuadros y 16 punteros."""
+    VRAM no crezca con el largo del clip; SAM 2 solo mira los últimos 6 cuadros y 16 punteros.
+    registro: lista donde se anota, por cuadro, segundos y memoria (asignada, reservada, dispositivo).
+    liberar_cada: si > 0, torch.cuda.empty_cache() cada N cuadros."""
     pred.reset_state(estado)
     for i, m in enumerate(mascaras, start=1):
         pred.add_new_mask(estado, frame_idx=0, obj_id=i, mask=m)
+    t_prev = time.time()
     for t, obj_ids, logits in pred.propagate_in_video(estado, max_frame_num_to_track=n_max):
+        if registro is not None:
+            sync()
+            libre, total = torch.cuda.mem_get_info()
+            ahora = time.time()
+            registro.append(dict(t=int(t), s=round(ahora - t_prev, 3),
+                                 asignada_mib=torch.cuda.memory_allocated() >> 20,
+                                 reservada_mib=torch.cuda.memory_reserved() >> 20,
+                                 dispositivo_mib=(total - libre) >> 20))
+            t_prev = ahora
+        if liberar_cada and t % liberar_cada == 0:  # después de muestrear, para no bajar la muestra
+            torch.cuda.empty_cache()
         if guardar is not None:
             lg = logits[:, 0]
             gana = lg.argmax(0)
@@ -241,7 +256,7 @@ def propagar(pred, estado, mascaras, n_max=None, guardar=None, ventana=20):
                 od["non_cond_frame_outputs"].pop(viejo, None)
 
 
-def correr_clip(nombre, cuadros, carpeta, max_piezas, salida, lado):
+def correr_clip(nombre, cuadros, carpeta, max_piezas, salida, lado, offload=False, liberar_cada=0):
     from sam2.build_sam import build_sam2, build_sam2_video_predictor
     from sam2.automatic_mask_generator import SAM2AutomaticMaskGenerator
     pt, cfg = MODELOS[nombre]
@@ -253,7 +268,7 @@ def correr_clip(nombre, cuadros, carpeta, max_piezas, salida, lado):
     _, aceptadas, razones = filtrar_piezas(cuadros[0], generar(gen, cuadros[0]))
     sync(); dt_seg0 = time.time() - t
     del gen, modelo
-    torch.cuda.empty_cache()
+    gc.collect(); torch.cuda.empty_cache()  # sin esto quedaban ~12 GB reservados y la VRAM se desbordaba
     n_total = len(aceptadas)
     if len(aceptadas) > max_piezas:  # se quedan las más grandes
         aceptadas = sorted(aceptadas, key=lambda m: -m.sum())[:max_piezas]
@@ -263,21 +278,31 @@ def correr_clip(nombre, cuadros, carpeta, max_piezas, salida, lado):
     pred = build_sam2_video_predictor(cfg, ck, device="cuda")
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         t = time.time()
-        estado = pred.init_state(carpeta, offload_video_to_cpu=True)
+        estado = pred.init_state(carpeta, offload_video_to_cpu=True, offload_state_to_cpu=offload)
         dt_carga = time.time() - t
         propagar(pred, estado, aceptadas, n_max=8)  # calentamiento
+        gc.collect(); torch.cuda.empty_cache()
         sync(); torch.cuda.reset_peak_memory_stats()
-        mapas = {}
+        mapas, registro = {}, []
         t = time.time()
-        propagar(pred, estado, aceptadas, guardar=mapas)
+        propagar(pred, estado, aceptadas, guardar=mapas, registro=registro, liberar_cada=liberar_cada)
         sync(); dt_prop = time.time() - t
     vram = torch.cuda.max_memory_allocated() / 2 ** 20
+    vram_res = torch.cuda.max_memory_reserved() / 2 ** 20
     del pred, estado
     torch.cuda.empty_cache()
     n = len(cuadros)
     s_cuadro = dt_prop / max(n - 1, 1)
+    s_fr = np.array([r["s"] for r in registro[1:]] or [0.0])  # el cuadro 0 no se calcula
+    mem = dict(asignada_pico_mib=round(vram), reservada_pico_mib=round(vram_res),
+               dispositivo_pico_mib=max(r["dispositivo_mib"] for r in registro),
+               s_cuadro_p50=round(float(np.median(s_fr)), 3), s_cuadro_max=round(float(s_fr.max()), 3),
+               offload_estado=offload, liberar_cada=liberar_cada)
+    d = os.path.join(salida, "clip", nombre)
+    os.makedirs(d, exist_ok=True)
+    json.dump(registro, open(os.path.join(d, "memoria_por_cuadro.json"), "w", encoding="utf-8"), indent=0)
     print(f"[{nombre}] clip: s_carga={dt_carga:.2f} s_propagacion={dt_prop:.1f} s_por_cuadro={s_cuadro:.3f} "
-          f"vram_pico_mib={vram:.0f}", flush=True)
+          f"memoria={mem}", flush=True)
 
     # 3) persistencia de ids y salto de centro
     desc = {t: describir_piezas(mapas[t]) for t in sorted(mapas)}
@@ -321,7 +346,7 @@ def correr_clip(nombre, cuadros, carpeta, max_piezas, salida, lado):
     np.savez_compressed(os.path.join(d, "ids.npz"), ids=np.stack([mapas[t] for t in range(n)]))
     return dict(px=f"{w}x{h}", cuadros=n, piezas_cuadro0=n_total, propagadas=len(aceptadas),
                 descartes_cuadro0=razones, s_seg_cuadro0=round(dt_seg0, 2), s_carga=round(dt_carga, 2),
-                s_propagacion=round(dt_prop, 1), s_por_cuadro=round(s_cuadro, 3), vram_pico_mib=round(vram),
+                s_propagacion=round(dt_prop, 1), s_por_cuadro=round(s_cuadro, 3), memoria=mem,
                 persistencia=pers,
                 salto_centro_entre_cuadros_px=dict(mediana=round(float(np.median(saltos)), 2),
                                                    p95=round(float(np.percentile(saltos, 95)), 2),
@@ -340,6 +365,8 @@ def main():
     ap.add_argument("--lado", type=int, default=1280, help="lado mayor de trabajo (fotos y clip)")
     ap.add_argument("--cuadros", type=int, default=120)
     ap.add_argument("--max-piezas", type=int, default=80, help="tope de piezas propagadas en el clip")
+    ap.add_argument("--offload-estado", action="store_true", help="estado de SAM 2 en RAM (offload_state_to_cpu)")
+    ap.add_argument("--liberar-cada", type=int, default=0, help="torch.cuda.empty_cache() cada N cuadros (0 = nunca)")
     a = ap.parse_args()
     os.makedirs(a.salida, exist_ok=True)
     ruta_m = os.path.join(a.salida, "metricas.json")
@@ -356,7 +383,8 @@ def main():
         cuadros = extraer_cuadros(a.clip, a.cuadros, a.lado, carpeta)
         try:
             for m in modelos:
-                metricas.setdefault("clip", {})[m] = correr_clip(m, cuadros, carpeta, a.max_piezas, a.salida, a.lado)
+                metricas.setdefault("clip", {})[m] = correr_clip(m, cuadros, carpeta, a.max_piezas, a.salida, a.lado,
+                                                         a.offload_estado, a.liberar_cada)
                 json.dump(metricas, open(ruta_m, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
         finally:
             shutil.rmtree(carpeta, ignore_errors=True)
