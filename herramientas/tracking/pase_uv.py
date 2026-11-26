@@ -1,0 +1,318 @@
+"""Tracking de cámara y pase UV de un plano con Blender 5.3 sin interfaz (ADR 0006).
+
+Pasos:
+  1. Carga el clip, detecta puntos en el primer y el último cuadro y los sigue (hacia adelante y atrás).
+  2. Resuelve la cámara (refina la focal). Con --error-limpieza, borra puntos con error alto y vuelve a resolver.
+  3. Ajusta un plano a la nube de puntos 3D con RANSAC (la pared o el suelo dominante).
+  4. Crea ese plano en la escena; su material emite (x, y, 1) en coordenadas locales del plano,
+     con el origen en una esquina para que sean positivas.
+  5. Renderiza con Cycles a 1 muestra y filtro casi nulo: por cada cuadro, un EXR de 32 bits con
+     R = U, G = V (unidades de la escena), B = 1 donde se ve el plano, A = cobertura.
+
+    "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -b --factory-startup \
+        --python herramientas/tracking/pase_uv.py -- --clip <video> --salida <carpeta> --cuadros 120
+
+Salida: <salida>/uv/frame_00000.exr ... (cuadro 0 del video = frame_00000), camara.json, escena.blend.
+"""
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+
+import bpy
+import numpy as np
+from bpy_extras.object_utils import world_to_camera_view
+from mathutils import Matrix, Vector
+
+
+def args():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--clip", required=True)
+    ap.add_argument("--salida", required=True)
+    ap.add_argument("--cuadros", type=int, default=0, help="0 = todo el clip")
+    ap.add_argument("--focal", type=float, default=1000, help="focal inicial en px; el solve la refina")
+    ap.add_argument("--umbral-deteccion", type=float, default=0.3)
+    ap.add_argument("--distancia-minima", type=int, default=60)
+    ap.add_argument("--error-limpieza", type=float, default=0,
+                    help="px; >0 borra puntos con más error y vuelve a resolver. En ladrillo, con focal refinada rompió el "
+                         "solve (88 cámaras, 187 px); con --focal 930 --focal-fija --error-limpieza 2 dio el mejor solve (0,41 px)")
+    ap.add_argument("--focal-fija", action="store_true", help="no refina la focal")
+    ap.add_argument("--distorsion", action="store_true", help="refina la distorsión radial (el pase no la aplica)")
+    ap.add_argument("--solo-solve", action="store_true", help="no renderiza el pase")
+    return ap.parse_args(argv)
+
+
+def contexto_clip(clip):
+    """Convierte el área más grande de la ventana en editor de clips: los operadores de tracking
+    solo corren con ese contexto, también con blender -b."""
+    win = bpy.context.window_manager.windows[0]
+    area = max(win.screen.areas, key=lambda a: a.width * a.height)
+    area.type = "CLIP_EDITOR"
+    sp = area.spaces.active
+    sp.clip = clip
+    sp.mode = "TRACKING"
+    reg = [r for r in area.regions if r.type == "WINDOW"][0]
+    return bpy.context.temp_override(window=win, area=area, region=reg, space_data=sp, edit_movieclip=clip)
+
+
+def trackear(clip, sc, a, n):
+    tr = clip.tracking
+    t0 = time.time()
+    sp = bpy.context.space_data
+    for frame, atras in ((1, False), (n, True)):
+        # con sc.frame_current = frame el editor de clip seguía en el cuadro 1: los puntos de la segunda
+        # detección quedaban en el cuadro 1 con una sola marca y sin bundle
+        sc.frame_set(frame)
+        sp.clip_user.frame_current = frame
+        bpy.ops.clip.select_all(action="DESELECT")
+        antes = set(t.name for t in tr.tracks)
+        bpy.ops.clip.detect_features(threshold=a.umbral_deteccion, min_distance=a.distancia_minima, margin=16)
+        nuevos = [t for t in tr.tracks if t.name not in antes]
+        en_frame = sum(t.markers.find_frame(frame, exact=True) is not None for t in nuevos)
+        bpy.ops.clip.select_all(action="DESELECT")
+        for t in nuevos:
+            t.select = True
+        bpy.ops.clip.track_markers(backwards=atras, sequence=True)
+        marcas = [len(t.markers) for t in nuevos]
+        print(f"deteccion en {frame}: {len(nuevos)} puntos, {en_frame} con marca en {frame}, "
+              f"marcas por punto mediana {np.median(marcas) if marcas else 0}, "
+              f"{sum(m > 1 for m in marcas)} con mas de una", flush=True)
+        if nuevos and en_frame < len(nuevos):
+            raise RuntimeError(f"la deteccion no quedo en el cuadro {frame}")
+    return round(time.time() - t0, 1)
+
+
+def resolver(clip, focal_px, refinar_focal=True, distorsion=False):
+    tr = clip.tracking
+    tr.camera.focal_length_pixels = focal_px
+    tr.settings.use_keyframe_selection = True
+    tr.settings.refine_intrinsics_focal_length = refinar_focal
+    tr.settings.refine_intrinsics_radial_distortion = distorsion
+    bpy.ops.clip.solve_camera()
+    rec = tr.objects.active.reconstruction
+    return dict(error_px=round(rec.average_error, 3), camaras=len(rec.cameras),
+                focal_px=round(tr.camera.focal_length_pixels, 1), con_bundle=sum(t.has_bundle for t in tr.tracks),
+                k=[round(tr.camera.k1, 5), round(tr.camera.k2, 5), round(tr.camera.k3, 5)])
+
+
+def camara_escena(sc, clip, w, h):
+    cam_data = bpy.data.cameras.new("cam_track")
+    cam = bpy.data.objects.new("cam_track", cam_data)
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    tc = clip.tracking.camera
+    cam_data.sensor_fit = "HORIZONTAL"
+    cam_data.sensor_width = tc.sensor_width
+    cam_data.lens = tc.focal_length
+    pp = tc.principal_point_pixels
+    cam_data.shift_x = (w / 2 - pp[0]) / w
+    cam_data.shift_y = (h / 2 - pp[1]) / w
+    cam_data.clip_start, cam_data.clip_end = 0.001, 1e5
+    c = cam.constraints.new("CAMERA_SOLVER")
+    c.use_active_clip = True
+    return cam
+
+
+def reproyeccion(sc, cam, clip, n, w, h):
+    """Error entre los marcadores 2D y los puntos 3D proyectados por la cámara de la escena.
+    Comprueba que cámara, focal y desplazamiento de la escena coinciden con el solve."""
+    errs = []
+    for f in range(1, n + 1, 5):
+        sc.frame_set(f)
+        for t in clip.tracking.tracks:
+            if not t.has_bundle:
+                continue
+            m = t.markers.find_frame(f, exact=True)
+            if m is None or m.mute:
+                continue
+            p = world_to_camera_view(sc, cam, Vector(t.bundle))
+            errs.append(math.hypot((p.x - m.co[0]) * w, (p.y - m.co[1]) * h))
+    e = np.array(errs)
+    return dict(n=len(e), mediana_px=round(float(np.median(e)), 3), p95_px=round(float(np.percentile(e, 95)), 3))
+
+
+def ajustar_plano(puntos, cam_pos, iters=3000, semilla=0):
+    rng = np.random.default_rng(semilla)
+    d = np.median(np.linalg.norm(puntos - cam_pos, axis=1))
+    umbral = 0.01 * d
+    mejor = None
+    for _ in range(iters):
+        p = puntos[rng.choice(len(puntos), 3, replace=False)]
+        n = np.cross(p[1] - p[0], p[2] - p[0])
+        if np.linalg.norm(n) < 1e-9:
+            continue
+        n /= np.linalg.norm(n)
+        inl = np.abs((puntos - p[0]) @ n) < umbral
+        if mejor is None or inl.sum() > mejor.sum():
+            mejor = inl
+    q = puntos[mejor]
+    c = q.mean(0)
+    n = np.linalg.svd(q - c)[2][2]  # refinado por mínimos cuadrados con los inliers
+    if n @ (cam_pos - c) < 0:
+        n = -n
+    res = np.abs((q - c) @ n)
+    return c, n, dict(inliers=int(mejor.sum()), total=len(puntos), umbral=round(float(umbral), 5),
+                      residuo_mediano_rel=round(float(np.median(res) / d), 5), distancia_mediana=round(float(d), 4))
+
+
+def extension_plano(sc, cam, n_frames, c, n, ux, vy, w, h, d):
+    """Caja en (u, v) que cubre lo que ve la cámara del plano en todos los cuadros (hasta 8 d)."""
+    us, vs = [], []
+    cd = cam.data
+    for f in range(1, n_frames + 1, 3):
+        sc.frame_set(f)
+        mw = cam.matrix_world
+        o = np.array(mw.translation)
+        marco = [Vector(v) for v in cd.view_frame(scene=sc)]  # esquinas del encuadre en coords de cámara
+        for i in range(9):
+            for j in range(9):
+                a, b = i / 8, j / 8
+                top = marco[0].lerp(marco[3], a)  # arriba-der -> arriba-izq
+                bot = marco[1].lerp(marco[2], a)
+                p = np.array(mw @ top.lerp(bot, b))
+                r = p - o
+                den = r @ n
+                if abs(den) < 1e-9:
+                    continue
+                t = ((c - o) @ n) / den
+                if t <= 0:
+                    continue
+                x = o + t * r
+                if np.linalg.norm(x - o) > 8 * d:
+                    continue
+                us.append((x - c) @ ux)
+                vs.append((x - c) @ vy)
+    return min(us), max(us), min(vs), max(vs)
+
+
+def crear_plano(sc, c, n, ux, vy, caja):
+    u0, u1, v0, v1 = caja
+    su, sv = u1 - u0, v1 - v0
+    me = bpy.data.meshes.new("plano")
+    me.from_pydata([(0, 0, 0), (su, 0, 0), (su, sv, 0), (0, sv, 0)], [], [(0, 1, 2, 3)])
+    ob = bpy.data.objects.new("plano", me)
+    sc.collection.objects.link(ob)
+    o = c + u0 * ux + v0 * vy
+    M = Matrix(((ux[0], vy[0], n[0], o[0]), (ux[1], vy[1], n[1], o[1]), (ux[2], vy[2], n[2], o[2]), (0, 0, 0, 1)))
+    ob.matrix_world = M
+    mat = bpy.data.materials.new("pase_uv")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    comb = nt.nodes.new("ShaderNodeCombineColor")
+    em = nt.nodes.new("ShaderNodeEmission")
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    nt.links.new(tc.outputs["Object"], sep.inputs[0])
+    nt.links.new(sep.outputs["X"], comb.inputs[0])
+    nt.links.new(sep.outputs["Y"], comb.inputs[1])
+    comb.inputs[2].default_value = 1.0
+    nt.links.new(comb.outputs[0], em.inputs["Color"])
+    em.inputs["Strength"].default_value = 1.0
+    nt.links.new(em.outputs[0], out.inputs["Surface"])
+    me.materials.append(mat)
+    return ob, M
+
+
+def preparar_render(sc, w, h):
+    r = sc.render
+    r.engine = "CYCLES"
+    r.resolution_x, r.resolution_y, r.resolution_percentage = w, h, 100
+    r.film_transparent = True
+    r.filter_size = 0.01  # sin mezcla entre píxeles: cada píxel es su centro
+    r.image_settings.file_format = "OPEN_EXR"
+    r.image_settings.color_depth = "32"
+    r.image_settings.color_mode = "RGBA"
+    r.image_settings.exr_codec = "ZIP"
+    cy = sc.cycles
+    cy.samples = 1
+    cy.use_denoising = False
+    cy.max_bounces = 0
+    cy.use_adaptive_sampling = False
+    cy.pixel_filter_type = "BOX"
+    sc.view_settings.view_transform = "Raw" if "Raw" in [i.identifier for i in
+                                                          sc.view_settings.bl_rna.properties["view_transform"].enum_items] else "Standard"
+    sc.view_settings.look = "None"
+    sc.world = bpy.data.worlds.new("negro")
+    sc.world.color = (0, 0, 0)
+
+
+def main():
+    a = args()
+    os.makedirs(os.path.join(a.salida, "uv"), exist_ok=True)
+    # la escena por defecto trae un cubo de 2x2x2 en el origen, que es donde arranca la cámara resuelta
+    for o in list(bpy.data.objects):
+        bpy.data.objects.remove(o, do_unlink=True)
+    clip = bpy.data.movieclips.load(a.clip)
+    w, h = clip.size
+    n = a.cuadros or clip.frame_duration
+    sc = bpy.context.scene
+    sc.frame_start, sc.frame_end = 1, n
+    sc.active_clip = clip
+    info = dict(clip=a.clip, cuadros=n, tamano=[w, h])
+
+    with contexto_clip(clip):
+        info["s_tracking"] = trackear(clip, sc, a, n)
+        t = time.time()
+        info["solve_1"] = resolver(clip, a.focal, not a.focal_fija, a.distorsion)
+        print(f"solve 1: {info['solve_1']}", flush=True)
+        if a.error_limpieza > 0:
+            sc.frame_current = 1
+            bpy.ops.clip.select_all(action="SELECT")
+            bpy.ops.clip.clean_tracks(frames=10, error=a.error_limpieza, action="DELETE_TRACK")
+            info["solve_2"] = resolver(clip, clip.tracking.camera.focal_length_pixels, not a.focal_fija, a.distorsion)
+            print(f"solve 2 (tras limpiar): {info['solve_2']}", flush=True)
+        info["s_solve"] = round(time.time() - t, 1)
+
+    cam = camara_escena(sc, clip, w, h)
+    info["reproyeccion_escena"] = reproyeccion(sc, cam, clip, n, w, h)
+    print(f"reproyeccion con la camara de la escena: {info['reproyeccion_escena']}", flush=True)
+
+    pts = np.array([t.bundle for t in clip.tracking.tracks if t.has_bundle], np.float64)
+    sc.frame_set(1)
+    cam_pos = np.array(cam.matrix_world.translation)
+    c, nrm, info["plano"] = ajustar_plano(pts, cam_pos)
+    xcam = np.array(cam.matrix_world.to_3x3() @ Vector((1, 0, 0)))
+    ux = xcam - (xcam @ nrm) * nrm
+    ux /= np.linalg.norm(ux)
+    vy = np.cross(nrm, ux)
+    caja = extension_plano(sc, cam, n, c, nrm, ux, vy, w, h, info["plano"]["distancia_mediana"])
+    ob, M = crear_plano(sc, c, nrm, ux, vy, caja)
+    info["plano"].update(normal=[round(float(v), 4) for v in nrm], tamano_uv=[round(caja[1] - caja[0], 4), round(caja[3] - caja[2], 4)],
+                         matriz=[list(map(float, fila)) for fila in M])
+    print(f"plano: {info['plano']}", flush=True)
+
+    camaras = []
+    for f in range(1, n + 1):
+        sc.frame_set(f)
+        camaras.append([list(map(float, fila)) for fila in cam.matrix_world])
+    info["camara"] = dict(focal_px=clip.tracking.camera.focal_length_pixels, sensor_mm=clip.tracking.camera.sensor_width,
+                          lens_mm=cam.data.lens, principal_px=list(clip.tracking.camera.principal_point_pixels),
+                          matrices_por_cuadro=camaras)
+
+    if not a.solo_solve:
+        preparar_render(sc, w, h)
+        t = time.time()
+        for f in range(1, n + 1):
+            sc.frame_set(f)
+            sc.render.filepath = os.path.join(a.salida, "uv", f"frame_{f - 1:05d}.exr")
+            bpy.ops.render.render(write_still=True)
+            if f == 1 or f % 20 == 0:
+                print(f"render {f}/{n} {time.time() - t:.1f}s", flush=True)
+        info["s_render"] = round(time.time() - t, 1)
+        info["ms_render_por_cuadro"] = round(1000 * info["s_render"] / n, 1)
+        print(f"render: {info['s_render']} s", flush=True)
+
+    with open(os.path.join(a.salida, "camara.json"), "w", encoding="utf-8") as fh:
+        json.dump(info, fh, indent=1, ensure_ascii=False)
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(a.salida, "escena.blend"))
+    print("listo", flush=True)
+
+
+if __name__ == "__main__":
+    main()

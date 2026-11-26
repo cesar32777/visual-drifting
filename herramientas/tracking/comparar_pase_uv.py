@@ -1,0 +1,188 @@
+"""Compara el pase UV de Blender (pase_uv.py) con las homografías del prototipo del ADR 0007.
+
+Para cada cuadro t, los dos métodos dicen de qué píxel del cuadro 0 viene cada píxel de t:
+  - UV: p -> uv_t(p) -> A^-1(uv), con A = homografía px del cuadro 0 -> uv ajustada sobre el pase del cuadro 0.
+  - Homografía: p -> H[t] p (homografias.json del prototipo).
+Medidas:
+  1. Desacuerdo entre los dos mapas (px del cuadro 0) dentro de la máscara del plano.
+  2. Residuo de cada método: se deforma el cuadro 0 hacia t y se mide el corrimiento contra el cuadro t real
+     con correlación de fase por parches de 96 px (solo parches con textura y respuesta clara).
+  3. Ids del mapa de piezas (plano_ids.png) llevados con el pase UV: uv -> lienzo con la homografía G
+     ajustada en el cuadro 0 (uv_0(p) contra R p); superposición en 0/60/119 y bordes de ambos métodos.
+
+    D:/drifting-video/sam2/.venv/Scripts/python.exe herramientas/tracking/comparar_pase_uv.py \
+        --clip D:/drifting-video/pruebas/2026-11-24-mapa-de-piezas/clips/pexels-9345856-ladrillo/source.mp4 \
+        --uv D:/drifting-video/pruebas/2026-11-26-tracking-pase-uv/ladrillo/uv \
+        --prototipo D:/drifting-video/pruebas/2026-11-24-mapa-de-piezas/resultados_plano \
+        --salida D:/drifting-video/pruebas/2026-11-26-tracking-pase-uv/comparacion --focal 930
+"""
+import argparse
+import json
+import os
+import sys
+
+import cv2
+import Imath
+import numpy as np
+import OpenEXR  # cv2 5.1 del venv de SAM no lee EXR; misma versión que el venv de la app (3.5.3)
+
+FLOAT = Imath.PixelType(Imath.PixelType.FLOAT)
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "piezas"))
+import probar_mapa_piezas as pm  # noqa: E402
+import probar_piezas_en_plano as pp  # noqa: E402
+
+
+def leer_uv(carpeta, t, w, h):
+    """Devuelve (uv HxWx2 float64, máscara bool) al tamaño de los cuadros del prototipo."""
+    f = OpenEXR.InputFile(os.path.join(carpeta, f"frame_{t:05d}.exr"))
+    dw = f.header()["dataWindow"]
+    ew, eh = dw.max.x - dw.min.x + 1, dw.max.y - dw.min.y + 1
+    r, g, a = (np.frombuffer(c, np.float32).reshape(eh, ew) for c in f.channels("RGA", FLOAT))
+    f.close()
+    if ew != w:
+        r = cv2.resize(r, (w, h), interpolation=cv2.INTER_LINEAR)
+        g = cv2.resize(g, (w, h), interpolation=cv2.INTER_LINEAR)
+        a = cv2.resize(a, (w, h), interpolation=cv2.INTER_AREA)
+    return np.dstack([r, g]).astype(np.float64), a > 0.999
+
+
+def mapa_uv_a_cuadro0(uv, masc, Ainv):
+    """Para cada píxel de t, su posición en el cuadro 0 según el pase UV (NaN fuera del plano)."""
+    p = cv2.perspectiveTransform(uv.reshape(1, -1, 2), Ainv)[0].reshape(uv.shape)
+    p[~masc] = np.nan
+    return p.astype(np.float32)
+
+
+def mapa_h_a_cuadro0(Ht, w, h):
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float64)
+    return cv2.perspectiveTransform(np.dstack([xs, ys]).reshape(1, -1, 2), Ht)[0].reshape(h, w, 2).astype(np.float32)
+
+
+def residuo_fase(pred, real, valido, lado=96, min_std=8.0, min_resp=0.2):
+    """Corrimiento (px) entre el cuadro 0 deformado y el cuadro t real, por parches."""
+    gp = cv2.cvtColor(pred, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    gr = cv2.cvtColor(real, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    win = cv2.createHanningWindow((lado, lado), cv2.CV_32F)
+    h, w = gr.shape
+    out = []
+    for y in range(0, h - lado + 1, lado):
+        for x in range(0, w - lado + 1, lado):
+            if not valido[y:y + lado, x:x + lado].all():
+                continue
+            a, b = gp[y:y + lado, x:x + lado], gr[y:y + lado, x:x + lado]
+            if b.std() < min_std:
+                continue
+            (dx, dy), resp = cv2.phaseCorrelate(a, b, win)
+            if resp >= min_resp:
+                out.append(float(np.hypot(dx, dy)))
+    return out
+
+
+def resumen(v):
+    if not v:
+        return dict(n=0)
+    v = np.asarray(v)
+    return dict(n=int(v.size), mediana=round(float(np.median(v)), 3), p95=round(float(np.percentile(v, 95)), 3),
+                max=round(float(v.max()), 3))
+
+
+def bordes(ids):
+    b = np.zeros(ids.shape, bool)
+    b[:, 1:] |= ids[:, 1:] != ids[:, :-1]
+    b[1:, :] |= ids[1:, :] != ids[:-1, :]
+    return b & (cv2.dilate((ids > 0).astype(np.uint8), np.ones((3, 3))) > 0)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--clip", required=True)
+    ap.add_argument("--uv", required=True)
+    ap.add_argument("--prototipo", required=True, help="carpeta resultados_plano (homografias.json, plano_ids.png)")
+    ap.add_argument("--salida", required=True)
+    ap.add_argument("--focal", type=float, default=930, help="la misma del prototipo, para rehacer R")
+    ap.add_argument("--cuadros", type=int, default=120)
+    ap.add_argument("--lado", type=int, default=1280)
+    ap.add_argument("--cada", type=int, default=5, help="cuadros medidos con correlación de fase")
+    a = ap.parse_args()
+    os.makedirs(a.salida, exist_ok=True)
+
+    cuadros = pp.leer_cuadros(a.clip, a.cuadros, a.lado)
+    n = len(cuadros)
+    h, w = cuadros[0].shape[:2]
+    with open(os.path.join(a.prototipo, "homografias.json"), encoding="utf-8") as f:
+        H = [np.array(m, np.float64) for m in json.load(f)["H"]]
+    ids_plano = cv2.imread(os.path.join(a.prototipo, "plano_ids.png"), cv2.IMREAD_UNCHANGED)
+    met = dict(focal_prototipo=a.focal)
+
+    # A: px cuadro 0 -> uv, ajustada sobre el pase del cuadro 0. Si el pase es una proyección exacta de un plano,
+    # el error de ajuste debe ser ~0 (mide la coherencia interna del pase, no su exactitud).
+    uv0, m0 = leer_uv(a.uv, 0, w, h)
+    ys, xs = np.mgrid[0:h:4, 0:w:4]
+    sel = m0[ys, xs]
+    p0 = np.stack([xs[sel], ys[sel]], -1).astype(np.float64)
+    q0 = uv0[ys[sel], xs[sel]]
+    A, _ = cv2.findHomography(p0, q0, 0)
+    err_A = np.linalg.norm(cv2.perspectiveTransform(q0[None], np.linalg.inv(A))[0] - p0, axis=1)
+    Ainv = np.linalg.inv(A)
+    met["mascara_plano_cuadro0"] = round(float(m0.mean()), 3)
+    met["ajuste_A_px"] = resumen(err_A.tolist())
+
+    # G: uv -> lienzo, con la R del prototipo rehecha igual que allí (misma focal, mismo lienzo).
+    R0, _ = pp.rectificacion_auto(H, a.focal, w, h)
+    lienzo, _, R = pp.armar_lienzo(cuadros, H, R0, 2.5, 5)
+    if lienzo.shape[:2] != ids_plano.shape[:2]:
+        raise SystemExit(f"lienzo {lienzo.shape[:2]} distinto de plano_ids {ids_plano.shape[:2]}: otra focal o parámetros")
+    r0 = cv2.perspectiveTransform(p0[None], R)[0]
+    G, _ = cv2.findHomography(q0, r0, 0)
+
+    por_cuadro, des_todo, res_uv_todo, res_h_todo = {}, [], [], []
+    pal = pm.colores(int(ids_plano.max()))
+    for t in range(n):
+        uv, m = leer_uv(a.uv, t, w, h)
+        mu = mapa_uv_a_cuadro0(uv, m, Ainv)
+        mh = mapa_h_a_cuadro0(H[t], w, h)
+        d = np.linalg.norm(mu - mh, axis=2)[m]
+        fila = dict(mascara=round(float(m.mean()), 3), desacuerdo_px=resumen(d.tolist()))
+        des_todo.append(float(np.median(d)))
+        if t % a.cada == 0 or t in (60, n - 1):
+            dentro = lambda mp: (mp[..., 0] >= 0) & (mp[..., 0] < w - 1) & (mp[..., 1] >= 0) & (mp[..., 1] < h - 1)
+            mu0 = np.nan_to_num(mu, nan=-1)
+            pu = cv2.remap(cuadros[0], mu0[..., 0], mu0[..., 1], cv2.INTER_LINEAR)
+            ph = cv2.remap(cuadros[0], mh[..., 0], mh[..., 1], cv2.INTER_LINEAR)
+            ok = m & dentro(mu0) & dentro(mh)
+            ru, rh = residuo_fase(pu, cuadros[t], ok), residuo_fase(ph, cuadros[t], ok)
+            fila["residuo_uv_px"], fila["residuo_h_px"] = resumen(ru), resumen(rh)
+            if t > 0:
+                res_uv_todo += ru; res_h_todo += rh
+        if t in (0, 60, n - 1):
+            # ids por el pase UV
+            ql = cv2.perspectiveTransform(uv.reshape(1, -1, 2), G)[0].reshape(h, w, 2).astype(np.float32)
+            ids_u = cv2.remap(ids_plano, ql[..., 0], ql[..., 1], cv2.INTER_NEAREST, borderValue=0)
+            ids_u[~m] = 0
+            ids_h = cv2.warpPerspective(ids_plano, np.linalg.inv(R @ H[t]), (w, h), flags=cv2.INTER_NEAREST, borderValue=0)
+            sup = pm.superponer(cuadros[t], ids_u, {}, pal)
+            cv2.imwrite(os.path.join(a.salida, f"uv_cuadro_{t:03d}.png"), cv2.cvtColor(sup, cv2.COLOR_RGB2BGR))
+            # bordes: rojo = pase UV, verde = homografía, amarillo = coinciden
+            img = cuadros[t].copy() // 2
+            bu, bh = bordes(ids_u), bordes(ids_h)
+            img[bu & ~bh] = (255, 40, 40); img[bh & ~bu] = (40, 255, 40); img[bu & bh] = (255, 255, 0)
+            cv2.imwrite(os.path.join(a.salida, f"bordes_{t:03d}.png"), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+            fila["piezas_uv"] = int(len(np.unique(ids_u)) - (ids_u == 0).any())
+            fila["piezas_h"] = int(len(np.unique(ids_h)) - (ids_h == 0).any())
+            fila["ids_iguales_donde_ambos"] = round(float((ids_u == ids_h)[(ids_u > 0) & (ids_h > 0)].mean()), 3)
+        por_cuadro[t] = fila
+        if t % 20 == 0 or t == n - 1:
+            print(t, json.dumps(fila, ensure_ascii=False), flush=True)
+
+    met["desacuerdo_mediano_por_cuadro_px"] = resumen(des_todo)
+    met["residuo_uv_px_t>0"] = resumen(res_uv_todo)
+    met["residuo_h_px_t>0"] = resumen(res_h_todo)
+    met["por_cuadro"] = por_cuadro
+    with open(os.path.join(a.salida, "metricas.json"), "w", encoding="utf-8") as f:
+        json.dump(met, f, indent=1, ensure_ascii=False)
+    print(json.dumps({k: v for k, v in met.items() if k != "por_cuadro"}, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    main()
