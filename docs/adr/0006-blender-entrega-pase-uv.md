@@ -24,4 +24,5 @@ Los valores de los sliders se guardan en el mismo `meta.json` del elemento, los 
 ## Consequences
 
 - Orden de construcción: primero tracking y pase UV cargado en la app; después el add-on.
-- Sin verificar: que el cuerpo del shader compile en el módulo `gpu` de Blender 5.3 con solo cambiar las declaraciones, y que Blender exporte el pase UV con la precisión necesaria.
+- Sin verificar: que el cuerpo del shader compile en el módulo `gpu` de Blender 5.3 con solo cambiar las declaraciones.
+- Primera prueba (2026-11-26, clip de ladrillo, `herramientas/tracking/pase_uv.py`): una pared real no es un plano exacto. Con un solo plano el pase se corre hasta ~14 px donde la pared se aparta 2-3 % de la profundidad. La superficie es el plano desplazado a lo largo de su normal según los puntos 3D del tracking (`--superficie malla`); sigue saliendo un EXR con las coordenadas en el plano. Residuo contra el cuadro 0: 0,81 px con malla, 1,03 px con plano y 0,75 px con la homografía del prototipo del [0007](0007-mapa-de-piezas-en-coordenadas-del-plano.md). Entre cuadros cercanos la malla queda en 0,53-0,68 px y la homografía en 1,5-2,8 px. El mapa de piezas del 0007 se dibuja sobre un lienzo armado con homografías; con el pase UV, el lienzo debería armarse en las coordenadas del pase.

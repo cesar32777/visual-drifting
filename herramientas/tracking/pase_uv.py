@@ -42,6 +42,8 @@ def args():
                          "solve (88 cámaras, 187 px); con --focal 930 --focal-fija --error-limpieza 2 dio el mejor solve (0,41 px)")
     ap.add_argument("--focal-fija", action="store_true", help="no refina la focal")
     ap.add_argument("--distorsion", action="store_true", help="refina la distorsión radial (el pase no la aplica)")
+    ap.add_argument("--superficie", choices=["plano", "malla"], default="plano",
+                    help="malla: el plano subdividido y desplazado por los puntos 3D (la pared no es un plano exacto)")
     ap.add_argument("--solo-solve", action="store_true", help="no renderiza el pase")
     return ap.parse_args(argv)
 
@@ -189,11 +191,44 @@ def extension_plano(sc, cam, n_frames, c, n, ux, vy, w, h, d):
     return min(us), max(us), min(vs), max(vs)
 
 
-def crear_plano(sc, c, n, ux, vy, caja):
+def desplazamiento(puntos, c, n, ux, vy, d):
+    """Función (u, v) -> desplazamiento a lo largo de la normal, suavizada con un núcleo gaussiano sobre los
+    puntos 3D (sin los que se alejan más del 10 % de la distancia, que no son de esta superficie).
+    Sigma = 1,5 veces la separación mediana entre vecinos en el plano."""
+    off = (puntos - c) @ n
+    ok = np.abs(off) < 0.1 * d
+    uv = np.c_[(puntos - c) @ ux, (puntos - c) @ vy][ok]
+    off = off[ok]
+    dd = np.linalg.norm(uv[:, None] - uv[None], axis=2)
+    np.fill_diagonal(dd, np.inf)
+    sigma = 1.5 * float(np.median(dd.min(1)))
+
+    def f(q):
+        r2 = ((q[:, None, :] - uv[None]) ** 2).sum(2) / (2 * sigma ** 2)
+        wts = np.exp(-(r2 - r2.min(1, keepdims=True)))  # lejos de los puntos tiende al más cercano
+        return (wts @ off) / wts.sum(1)
+    return f, dict(puntos_malla=int(ok.sum()), sigma=round(sigma, 4),
+                   desplazamiento_rel=[round(float(off.min() / d), 4), round(float(off.max() / d), 4)])
+
+
+def crear_plano(sc, c, n, ux, vy, caja, despl=None, celda=None):
+    """Plano con el origen en la esquina (u0, v0). Con despl, una rejilla de celdas de lado `celda` cuyos
+    vértices se mueven a lo largo de la normal; el material emite igual (x, y) locales, que siguen siendo
+    las coordenadas en el plano del punto de la superficie."""
     u0, u1, v0, v1 = caja
     su, sv = u1 - u0, v1 - v0
     me = bpy.data.meshes.new("plano")
-    me.from_pydata([(0, 0, 0), (su, 0, 0), (su, sv, 0), (0, sv, 0)], [], [(0, 1, 2, 3)])
+    if despl is None:
+        me.from_pydata([(0, 0, 0), (su, 0, 0), (su, sv, 0), (0, sv, 0)], [], [(0, 1, 2, 3)])
+    else:
+        nu, nv = max(2, int(math.ceil(su / celda))), max(2, int(math.ceil(sv / celda)))
+        gu, gv = np.meshgrid(np.linspace(0, su, nu + 1), np.linspace(0, sv, nv + 1))
+        q = np.c_[gu.ravel() + u0, gv.ravel() + v0]
+        z = np.concatenate([despl(q[i:i + 4096]) for i in range(0, len(q), 4096)])
+        verts = np.c_[gu.ravel(), gv.ravel(), z]
+        k = lambda i, j: j * (nu + 1) + i
+        caras = [(k(i, j), k(i + 1, j), k(i + 1, j + 1), k(i, j + 1)) for j in range(nv) for i in range(nu)]
+        me.from_pydata(verts.tolist(), [], caras)
     ob = bpy.data.objects.new("plano", me)
     sc.collection.objects.link(ob)
     o = c + u0 * ux + v0 * vy
@@ -282,7 +317,16 @@ def main():
     ux /= np.linalg.norm(ux)
     vy = np.cross(nrm, ux)
     caja = extension_plano(sc, cam, n, c, nrm, ux, vy, w, h, info["plano"]["distancia_mediana"])
-    ob, M = crear_plano(sc, c, nrm, ux, vy, caja)
+    despl, celda = None, None
+    if a.superficie == "malla":
+        despl, info["malla"] = desplazamiento(pts, c, nrm, ux, vy, info["plano"]["distancia_mediana"])
+        celda = info["malla"]["sigma"] / 4
+        nceldas = (caja[1] - caja[0]) * (caja[3] - caja[2]) / celda ** 2
+        if nceldas > 400 ** 2:
+            celda *= math.sqrt(nceldas / 400 ** 2)
+        info["malla"]["celda"] = round(celda, 4)
+        print(f"malla: {info['malla']}", flush=True)
+    ob, M = crear_plano(sc, c, nrm, ux, vy, caja, despl, celda)
     info["plano"].update(normal=[round(float(v), 4) for v in nrm], tamano_uv=[round(caja[1] - caja[0], 4), round(caja[3] - caja[2], 4)],
                          matriz=[list(map(float, fila)) for fila in M])
     print(f"plano: {info['plano']}", flush=True)

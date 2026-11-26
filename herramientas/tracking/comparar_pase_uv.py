@@ -7,8 +7,10 @@ Medidas:
   1. Desacuerdo entre los dos mapas (px del cuadro 0) dentro de la máscara del plano.
   2. Residuo de cada método: se deforma el cuadro 0 hacia t y se mide el corrimiento contra el cuadro t real
      con correlación de fase por parches de 96 px (solo parches con textura y respuesta clara).
-  3. Ids del mapa de piezas (plano_ids.png) llevados con el pase UV: uv -> lienzo con la homografía G
-     ajustada en el cuadro 0 (uv_0(p) contra R p); superposición en 0/60/119 y bordes de ambos métodos.
+  3. Ids del mapa de piezas (plano_ids.png) llevados con el pase UV: píxel de t -> píxel del cuadro 0 por el
+     pase -> lienzo con la R del prototipo; superposición en 0/60/119 y bordes de ambos métodos.
+Con una malla (pase_uv.py --superficie malla) uv_0 no es una homografía de los píxeles: el mapa inverso
+corrige A^-1 con lo que el pase del cuadro 0 se aparta de ella (correccion_cuadro0).
 
     D:/drifting-video/sam2/.venv/Scripts/python.exe herramientas/tracking/comparar_pase_uv.py \
         --clip D:/drifting-video/pruebas/2026-11-24-mapa-de-piezas/clips/pexels-9345856-ladrillo/source.mp4 \
@@ -47,11 +49,61 @@ def leer_uv(carpeta, t, w, h):
     return np.dstack([r, g]).astype(np.float64), a > 0.999
 
 
-def mapa_uv_a_cuadro0(uv, masc, Ainv):
-    """Para cada píxel de t, su posición en el cuadro 0 según el pase UV (NaN fuera del plano)."""
-    p = cv2.perspectiveTransform(uv.reshape(1, -1, 2), Ainv)[0].reshape(uv.shape)
+def correccion_cuadro0(uv0, m0, Ainv):
+    """r(p0) = p0 - A^-1(uv_0(p0)): lo que el pase del cuadro 0 se aparta de una homografía (0 con un plano,
+    distinto de 0 con una malla). Fuera de la máscara del cuadro 0 vale 0."""
+    h, w = m0.shape
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float64)
+    q = cv2.perspectiveTransform(uv0.reshape(1, -1, 2), Ainv)[0].reshape(h, w, 2)
+    r = np.dstack([xs, ys]) - q
+    r[~m0] = 0
+    return r.astype(np.float32)
+
+
+def mapa_uv_a_cuadro0(uv, masc, Ainv, r0, iters=4):
+    """Para cada píxel de t, el píxel del cuadro 0 con el mismo uv (NaN fuera del plano).
+    Invierte uv_0 con punto fijo: p = A^-1(uv) + r(p)."""
+    q = cv2.perspectiveTransform(uv.reshape(1, -1, 2), Ainv)[0].reshape(uv.shape).astype(np.float32)
+    p = q.copy()
+    for _ in range(iters):
+        p = q + cv2.remap(r0, p[..., 0], p[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     p[~masc] = np.nan
-    return p.astype(np.float32)
+    return p
+
+
+class Camaras:
+    """Cámaras y plano de camara.json (pase_uv.py). Píxel del cuadro t + su uv -> punto 3D -> píxel del cuadro 0.
+    Sirve aunque el punto no se vea en el cuadro 0 y aunque la superficie sea una malla: el desplazamiento
+    a lo largo de la normal sale de pedir que el rayo de t caiga en ese uv (mínimos cuadrados con u y v)."""
+
+    def __init__(self, ruta, w, h):
+        with open(ruta, encoding="utf-8") as f:
+            info = json.load(f)
+        cam = info["camara"]
+        ew, eh = info["tamano"]
+        self.esc = w / ew  # los cuadros del prototipo pueden ser más chicos que el render
+        self.f = cam["focal_px"]
+        self.cx, self.cy = cam["principal_px"][0], eh - cam["principal_px"][1]  # Blender: origen abajo
+        self.M = [np.array(m) for m in cam["matrices_por_cuadro"]]
+        P = np.array(info["plano"]["matriz"])
+        self.o, self.ux, self.vy, self.n = P[:3, 3], P[:3, 0], P[:3, 1], P[:3, 2]
+
+    def a_cuadro0(self, uv, masc, t):
+        h, w = masc.shape
+        ys, xs = np.mgrid[0:h, 0:w].astype(np.float64)
+        x, y = (xs + 0.5) / self.esc, (ys + 0.5) / self.esc  # centro del píxel, en px del render
+        R, c = self.M[t][:3, :3], self.M[t][:3, 3]
+        d = np.dstack([(x - self.cx) / self.f, -(y - self.cy) / self.f, -np.ones_like(x)]) @ R.T
+        base = c - self.o
+        du, dv = d @ self.ux, d @ self.vy
+        s = ((uv[..., 0] - base @ self.ux) * du + (uv[..., 1] - base @ self.vy) * dv) / (du ** 2 + dv ** 2)
+        X = c + s[..., None] * d
+        R0, c0 = self.M[0][:3, :3], self.M[0][:3, 3]
+        q = (X - c0) @ R0
+        p = np.dstack([self.cx + self.f * q[..., 0] / -q[..., 2], self.cy - self.f * q[..., 1] / -q[..., 2]])
+        p = p * self.esc - 0.5
+        p[~masc] = np.nan
+        return p.astype(np.float32)
 
 
 def mapa_h_a_cuadro0(Ht, w, h):
@@ -101,6 +153,8 @@ def main():
     ap.add_argument("--prototipo", required=True, help="carpeta resultados_plano (homografias.json, plano_ids.png)")
     ap.add_argument("--salida", required=True)
     ap.add_argument("--focal", type=float, default=930, help="la misma del prototipo, para rehacer R")
+    ap.add_argument("--camara", help="camara.json de pase_uv.py: mapa al cuadro 0 con las cámaras (exacto también "
+                                     "fuera de lo que ve el cuadro 0 y con malla); sin esto, homografía A + corrección")
     ap.add_argument("--cuadros", type=int, default=120)
     ap.add_argument("--lado", type=int, default=1280)
     ap.add_argument("--cada", type=int, default=5, help="cuadros medidos con correlación de fase")
@@ -127,23 +181,28 @@ def main():
     Ainv = np.linalg.inv(A)
     met["mascara_plano_cuadro0"] = round(float(m0.mean()), 3)
     met["ajuste_A_px"] = resumen(err_A.tolist())
+    r0 = correccion_cuadro0(uv0, m0, Ainv)
+    cams = Camaras(a.camara, w, h) if a.camara else None
+    a_cuadro0 = (lambda uv, m, t: cams.a_cuadro0(uv, m, t)) if cams else (lambda uv, m, t: mapa_uv_a_cuadro0(uv, m, Ainv, r0))
+    met["mapa_al_cuadro0"] = "camaras" if cams else "homografia_A_mas_correccion"
+    vuelta = a_cuadro0(uv0, m0, 0)  # debe devolver cada píxel del cuadro 0 a sí mismo
+    met["inversion_cuadro0_px"] = resumen(np.linalg.norm(vuelta - np.dstack(np.mgrid[0:h, 0:w][::-1]), axis=2)[m0][::16].tolist())
 
     # G: uv -> lienzo, con la R del prototipo rehecha igual que allí (misma focal, mismo lienzo).
     R0, _ = pp.rectificacion_auto(H, a.focal, w, h)
     lienzo, _, R = pp.armar_lienzo(cuadros, H, R0, 2.5, 5)
     if lienzo.shape[:2] != ids_plano.shape[:2]:
         raise SystemExit(f"lienzo {lienzo.shape[:2]} distinto de plano_ids {ids_plano.shape[:2]}: otra focal o parámetros")
-    r0 = cv2.perspectiveTransform(p0[None], R)[0]
-    G, _ = cv2.findHomography(q0, r0, 0)
 
     por_cuadro, des_todo, res_uv_todo, res_h_todo = {}, [], [], []
     pal = pm.colores(int(ids_plano.max()))
     for t in range(n):
         uv, m = leer_uv(a.uv, t, w, h)
-        mu = mapa_uv_a_cuadro0(uv, m, Ainv)
+        mu = a_cuadro0(uv, m, t)
+        fila_dentro = float(((mu[..., 0] >= 0) & (mu[..., 0] < w) & (mu[..., 1] >= 0) & (mu[..., 1] < h))[m].mean())
         mh = mapa_h_a_cuadro0(H[t], w, h)
         d = np.linalg.norm(mu - mh, axis=2)[m]
-        fila = dict(mascara=round(float(m.mean()), 3), desacuerdo_px=resumen(d.tolist()))
+        fila = dict(mascara=round(float(m.mean()), 3), visto_en_cuadro0=round(fila_dentro, 3), desacuerdo_px=resumen(d.tolist()))
         des_todo.append(float(np.median(d)))
         if t % a.cada == 0 or t in (60, n - 1):
             dentro = lambda mp: (mp[..., 0] >= 0) & (mp[..., 0] < w - 1) & (mp[..., 1] >= 0) & (mp[..., 1] < h - 1)
@@ -156,8 +215,9 @@ def main():
             if t > 0:
                 res_uv_todo += ru; res_h_todo += rh
         if t in (0, 60, n - 1):
-            # ids por el pase UV
-            ql = cv2.perspectiveTransform(uv.reshape(1, -1, 2), G)[0].reshape(h, w, 2).astype(np.float32)
+            # ids por el pase UV: píxel de t -> píxel del cuadro 0 (pase UV) -> lienzo (R del prototipo)
+            ql = cv2.perspectiveTransform(np.nan_to_num(mu, nan=-1e4).reshape(1, -1, 2).astype(np.float64), R)[0]
+            ql = ql.reshape(h, w, 2).astype(np.float32)
             ids_u = cv2.remap(ids_plano, ql[..., 0], ql[..., 1], cv2.INTER_NEAREST, borderValue=0)
             ids_u[~m] = 0
             ids_h = cv2.warpPerspective(ids_plano, np.linalg.inv(R @ H[t]), (w, h), flags=cv2.INTER_NEAREST, borderValue=0)
