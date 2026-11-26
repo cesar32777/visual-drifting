@@ -5,3 +5,4 @@ __pycache__/
 *.log
 VisualDrifting.exe
 .claude/worktrees/
+.orchestrator/
