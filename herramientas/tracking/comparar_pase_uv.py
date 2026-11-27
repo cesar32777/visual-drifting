@@ -35,8 +35,35 @@ import probar_mapa_piezas as pm  # noqa: E402
 import probar_piezas_en_plano as pp  # noqa: E402
 
 
-def leer_uv(carpeta, t, w, h):
-    """Devuelve (uv HxWx2 float64, máscara bool) al tamaño de los cuadros del prototipo."""
+def leer_uv_planos(carpeta, t, w, h):
+    """Devuelve (uv HxWx2 float64, máscara bool, índice de plano HxW int16) al tamaño de los cuadros del prototipo.
+    El índice sale del canal B (ADR 0008) y vale -1 fuera de la máscara. Al reducir, un píxel entra en la máscara
+    solo si todo lo que cubre es de un mismo plano, para no mezclar (u, v) de dos planos en los bordes."""
+    f = OpenEXR.InputFile(os.path.join(carpeta, f"frame_{t:05d}.exr"))
+    dw = f.header()["dataWindow"]
+    ew, eh = dw.max.x - dw.min.x + 1, dw.max.y - dw.min.y + 1
+    r, g, b, a = (np.frombuffer(c, np.float32).reshape(eh, ew) for c in f.channels("RGBA", FLOAT))
+    f.close()
+    cub = a > 0.999
+    idx = np.where(cub, np.rint(b), -1).astype(np.int16)
+    if ew != w:
+        r = cv2.resize(r, (w, h), interpolation=cv2.INTER_LINEAR)
+        g = cv2.resize(g, (w, h), interpolation=cv2.INTER_LINEAR)
+        planos = [int(k) for k in np.unique(idx) if k >= 0]
+        nuevo = np.full((h, w), -1, np.int16)
+        for k in planos:
+            mk = cv2.resize((idx == k).astype(np.float32), (w, h), interpolation=cv2.INTER_AREA) > 0.999
+            nuevo[mk] = k
+        idx = nuevo
+    return np.dstack([r, g]).astype(np.float64), idx >= 0, idx
+
+
+def leer_uv(carpeta, t, w, h, plano=None):
+    """Devuelve (uv HxWx2 float64, máscara bool) al tamaño de los cuadros del prototipo. Con plano=K, la máscara
+    es solo la de ese plano (canal B del pase, ADR 0008); con None, la de toda la cobertura, como antes."""
+    if plano is not None:
+        uv, m, idx = leer_uv_planos(carpeta, t, w, h)
+        return uv, idx == plano
     f = OpenEXR.InputFile(os.path.join(carpeta, f"frame_{t:05d}.exr"))
     dw = f.header()["dataWindow"]
     ew, eh = dw.max.x - dw.min.x + 1, dw.max.y - dw.min.y + 1

@@ -1,0 +1,30 @@
+---
+status: proposed
+---
+
+# El pase UV admite varios planos y marca en cada píxel cuál de ellos se ve
+
+Una escena con piso y paredes no cabe en un solo plano. En el clip de la calle (Pexels 9834836), el plano único toma la fachada izquierda (51 de 145 puntos) y proyecta el piso y el cielo sobre ella: el corrimiento en el lienzo sube a mediana 3,75 / p95 13,5 px (ladrillo: 0,81 / 2,7). Propuesto el 2026-11-26.
+
+## Considered Options
+
+- **Varios planos por RANSAC en secuencia:** elegida.
+  1. Se ajusta un plano, se quitan sus puntos y se repite mientras queden suficientes.
+  2. Cada plano se renderiza como una superficie recortada a la zona de sus puntos.
+  3. El z-buffer de Blender decide qué plano se ve en cada píxel, así que las oclusiones salen solas.
+  - Reusa todo lo que ya hay: tracking, solve, malla por plano, EXR y lienzo.
+- **Profundidad densa** (estimador monocular o multivista): da más detalle entre puntos, pero agrega un modelo, su escala y la consistencia entre cuadros. Además, las piezas de [0007](0007-mapa-de-piezas-en-coordenadas-del-plano.md) necesitan una superficie con coordenadas (u, v) desplegables, y una nube densa no las da sin otro paso.
+- **Una malla única sobre todos los puntos:** sin coordenadas (u, v) bien definidas en las esquinas entre planos; descartada.
+
+## Consequences
+
+- **Contrato del EXR:** R = u y G = v, en el sistema propio de cada plano. B = índice del plano (0, 1, 2…; −1 o sin cobertura donde no hay plano). A = cobertura. Un pase de un solo plano tiene B = 0, así que los lectores actuales siguen funcionando si ignoran B.
+- `camara.json` lista los planos con su centro, normal, ejes u/v, extensión e inliers.
+- El lienzo de [0007](0007-mapa-de-piezas-en-coordenadas-del-plano.md) se arma por plano: un lienzo y un mapa de piezas por cada índice.
+- Sin verificar: si la focal libre de 495 px de la calle es correcta, cómo se comporta con 3 planos o más (piso incluido) y las piezas SAM por plano.
+- Primera prueba (2026-11-27, calle, `--planos 4`): RANSAC se para en 2 planos, porque el tercero tendría 11 inliers y sería casi una recta.
+  - Los dos planos son las dos fachadas: 51 y 38 inliers, 29 % y 35 % del cuadro.
+  - Corrimiento en el lienzo (mediana / p95): 1,25 / 9,75 px y 0,60 / 8,23 px. Con el plano único era 3,75 / 13,5.
+  - El piso no sale como plano: tiene pocos puntos trackeados. El piso, el cielo y el fondo (36 %) quedan sin pase.
+  - El recorte (caja en u, v de los inliers con un margen del 20 %) hace que los planos se pasen un poco hacia el cielo por arriba.
+- Cambio de contrato: B vale 0 donde hay un solo plano (antes valía 1); ningún lector lo usaba. Con `--planos 1`, el ladrillo da los mismos números que antes: 0,411 px, y lienzo 0,807 / 2,725.

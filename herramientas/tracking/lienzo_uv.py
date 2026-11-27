@@ -5,7 +5,9 @@ Dos métodos (ADR 0006 y 0007):
     = mediana de la escala local del pase en el cuadro 0, así que allí hay ~1 px de lienzo por px de cuadro.
     El mapa lienzo -> píxel de t se obtiene invirtiendo el pase de t dentro de su máscara: homografía ajustada
     sobre el propio pase de t más la corrección de punto fijo (correccion_cuadro0 / mapa_uv_a_cuadro0 con el pase
-    de t). Inválido fuera de lo que ve t o donde la ida y vuelta uv no cierra.
+    de t). Inválido fuera de lo que ve t o donde la ida y vuelta uv no cierra. Con varios planos (ADR 0008),
+    --plano K arma el lienzo solo con los píxeles cuyo canal B es K (por defecto 0, el único con un plano); la
+    escala de referencia sale del primer cuadro usado donde el plano cubre al menos el 2 % del cuadro.
   - homografia: el lienzo del prototipo (rectificacion_auto + armar_lienzo); mapa lienzo -> t con inv(R @ H[t]).
 En los dos, cada píxel del lienzo lo pone el cuadro de más detalle (px de cuadro por px de lienzo), con
 det >= 1/escala_max, igual que armar_lienzo; origen.png guarda qué cuadro lo puso (255 = vacío).
@@ -70,18 +72,23 @@ def detalle(mapa):
 class MetodoUV:
     """Lienzo en (u, v): X = (u - u0) / s, Y = signo * (v - v0) / s."""
 
-    def __init__(self, carpeta, cuadros, usados, escala_max, iters, tol_px):
-        self.carpeta, self.cuadros, self.iters, self.tol = carpeta, cuadros, iters, tol_px
+    def __init__(self, carpeta, cuadros, usados, escala_max, iters, tol_px, plano=0):
+        self.carpeta, self.cuadros, self.iters, self.tol, self.plano = carpeta, cuadros, iters, tol_px, plano
         h, w = cuadros[0].shape[:2]
         self.h, self.w = h, w
         self.pases = {}
-        uv0, m0 = self.pase(0)
+        cobertura = {t: float(self.pase(t)[1].mean()) for t in usados}
+        if max(cobertura.values()) == 0:
+            raise SystemExit(f"el plano {plano} no aparece en ningún cuadro usado")
+        self.ref = next((t for t in usados if cobertura[t] >= 0.02), max(cobertura, key=cobertura.get))
+        uv0, m0 = self.pase(self.ref)
         self.s = float(np.nanmedian(escala_uv(uv0, m0)[m0]))
-        # orientación: si (x, y) -> (u, v) invierte el sentido (v hacia arriba), el lienzo da vuelta v
+        # orientación: si (x, y) -> (u, v) invierte el sentido (v hacia arriba), el lienzo da vuelta v. Signo de la
+        # mediana del determinante dentro de la máscara (con un plano que cubre el centro, igual que mirar el centro)
         J = np.gradient(uv0[..., 0])[::-1], np.gradient(uv0[..., 1])[::-1]
-        c = (h // 2, w // 2)
-        det = J[0][0][c] * J[1][1][c] - J[0][1][c] * J[1][0][c]
-        self.sv = -1.0 if det < 0 else 1.0
+        det = J[0][0] * J[1][1] - J[0][1] * J[1][0]
+        m1 = cv2.erode(m0.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        self.sv = -1.0 if np.median(det[m1]) < 0 else 1.0
         # extensión: lo que los cuadros usados ven sin estirar más de escala_max (como armar_lienzo)
         pts = []
         for t in usados:
@@ -101,7 +108,7 @@ class MetodoUV:
 
     def pase(self, t):
         if t not in self.pases:
-            self.pases[t] = leer_uv(self.carpeta, t, self.w, self.h)
+            self.pases[t] = leer_uv(self.carpeta, t, self.w, self.h, plano=self.plano)
         return self.pases[t]
 
     def a_lienzo(self, uv):
@@ -116,6 +123,9 @@ class MetodoUV:
         h, w = self.h, self.w
         ys, xs = np.mgrid[0:h:4, 0:w:4]
         sel = m[ys, xs]
+        if sel.sum() < 50:  # el plano no se ve (o casi) en t
+            self.mapas[t] = np.full(self.uv_lienzo.shape[:2] + (2,), np.nan, np.float32)
+            return self.mapas[t]
         p = np.stack([xs[sel], ys[sel]], -1).astype(np.float64)
         B, _ = cv2.findHomography(p, uv[ys[sel], xs[sel]], 0)
         Binv = np.linalg.inv(B)
@@ -155,7 +165,7 @@ class MetodoUV:
         d = np.linalg.norm(vuelta - p, axis=1)
         d = np.concatenate([d, np.full(int((~ok_l).sum()), np.nan)])
         fin = np.isfinite(d)
-        return d[fin], float(fin.mean())
+        return d[fin], float(fin.mean()) if len(fin) else 0.0
 
     def ids_a_cuadro(self, ids, t):
         uv, m = self.pase(t)
@@ -268,6 +278,7 @@ def main():
     ap.add_argument("--iters", type=int, default=30, help="iteraciones del punto fijo de la inversión (con malla, "
                                                                   "8 dejan ~2 %% más de lienzo sin converger)")
     ap.add_argument("--tol", type=float, default=0.25, help="cierre uv máximo (px de cuadro) para aceptar la inversión")
+    ap.add_argument("--plano", type=int, default=0, help="método uv: índice del plano del pase (canal B, ADR 0008)")
     ap.add_argument("--piezas", action="store_true", help="ids del lienzo (SAM 2 con uv; plano_ids.png con homografia)")
     ap.add_argument("--modelo", default="hiera_base_plus")
     a = ap.parse_args()
@@ -281,8 +292,9 @@ def main():
     medidos = sorted(set(usados) | {n - 1})
     met = dict(metodo=a.metodo, usados=usados)
     if a.metodo == "uv":
-        metodo = MetodoUV(a.uv, cuadros, usados, a.escala_max, a.iters, a.tol)
-        met.update(paso_uv_por_px=metodo.s, signo_v=metodo.sv, iters=a.iters, tol_cierre_px=a.tol)
+        metodo = MetodoUV(a.uv, cuadros, usados, a.escala_max, a.iters, a.tol, a.plano)
+        met.update(plano=a.plano, cuadro_referencia=metodo.ref, paso_uv_por_px=metodo.s, signo_v=metodo.sv, iters=a.iters,
+                   tol_cierre_px=a.tol)
     else:
         metodo = MetodoH(a.prototipo, cuadros, a.focal, a.escala_max, a.cada)
         met.update(focal=a.focal)

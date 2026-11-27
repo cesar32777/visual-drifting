@@ -3,12 +3,17 @@
 Pasos:
   1. Carga el clip, detecta puntos en el primer y el último cuadro y los sigue (hacia adelante y atrás).
   2. Resuelve la cámara (refina la focal). Con --error-limpieza, borra puntos con error alto y vuelve a resolver.
-  3. Ajusta un plano a la nube de puntos 3D con RANSAC (la pared o el suelo dominante).
-  4. Crea la superficie en la escena: por defecto (--superficie malla) el plano subdividido y desplazado a lo
-     largo de su normal según los puntos 3D; con --superficie plano, el plano solo. Su material emite (x, y, 1)
-     en coordenadas locales del plano, con el origen en una esquina para que sean positivas.
+  3. Ajusta planos a la nube de puntos 3D con RANSAC en secuencia (ADR 0008): el primero es la pared o el suelo
+     dominante; con --planos N > 1 se quitan sus inliers y se repite, hasta N planos o hasta que queden menos de
+     MIN_PUNTOS_PLANO puntos (o el plano nuevo tenga menos de MIN_INLIERS_PLANO inliers o sea casi una recta).
+  4. Crea cada superficie en la escena: por defecto (--superficie malla) el plano subdividido y desplazado a lo
+     largo de su normal según sus puntos 3D; con --superficie plano, el plano solo. Su material emite
+     (x, y, índice) en coordenadas locales del plano, con el origen en una esquina para que sean positivas.
+     Con un solo plano, la superficie cubre todo lo que ve la cámara (como antes); con varios, cada uno se
+     recorta a la caja (u, v) de sus inliers ampliada con --margen-recorte, y el z-buffer decide cuál se ve.
   5. Renderiza con Cycles a 1 muestra y filtro casi nulo: por cada cuadro, un EXR de 32 bits con
-     R = U, G = V (unidades de la escena), B = 1 donde se ve el plano, A = cobertura.
+     R = U, G = V (unidades de la escena, en el sistema propio de cada plano), B = índice del plano (0, 1, …;
+     0 también donde no hay plano), A = cobertura (0 donde no hay plano).
 
     "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -b --factory-startup \
         --python herramientas/tracking/pase_uv.py -- --clip <video> --salida <carpeta> --cuadros 120
@@ -27,6 +32,14 @@ import bpy
 import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Matrix, Vector
+
+# Con --planos N > 1 (ADR 0008): no se busca otro plano si quedan menos de MIN_PUNTOS_PLANO puntos sin asignar, y
+# se descarta (y se para) si tiene menos de MIN_INLIERS_PLANO inliers o si sus inliers son casi una recta
+# (segundo valor singular < MIN_ANCHO_PLANO del primero): con menos, RANSAC encuentra planos al azar entre
+# puntos sueltos de árboles, autos o el fondo, y una recta no fija la rotación del plano alrededor de ella.
+MIN_PUNTOS_PLANO = 15
+MIN_INLIERS_PLANO = 10
+MIN_ANCHO_PLANO = 0.15
 
 
 def args():
@@ -53,6 +66,10 @@ def args():
                     help="0 = detecta solo en el cuadro 1 y el último; K > 0 detecta también cada K cuadros y sigue en ambos sentidos")
     ap.add_argument("--keyframes", type=int, nargs=2, metavar=("A", "B"),
                     help="cuadros clave del solve (base 1); desactiva la selección automática")
+    ap.add_argument("--planos", type=int, default=1,
+                    help="máximo de planos por RANSAC en secuencia (ADR 0008); 1 = un plano sin recorte, como antes")
+    ap.add_argument("--margen-recorte", type=float, default=0.2,
+                    help="con varios planos: la caja (u, v) de los inliers se amplía esta fracción de su lado por cada borde")
     return ap.parse_args(argv)
 
 
@@ -172,9 +189,12 @@ def reproyeccion(sc, cam, clip, n, w, h):
     return dict(n=len(e), mediana_px=round(float(np.median(e)), 3), p95_px=round(float(np.percentile(e, 95)), 3))
 
 
-def ajustar_plano(puntos, cam_pos, iters=3000, semilla=0):
+def ajustar_plano(puntos, cam_pos, iters=3000, semilla=0, d=None):
+    """Devuelve (centro, normal, info, máscara de inliers). d = distancia de referencia del umbral (por defecto,
+    la mediana de las distancias de estos puntos a la cámara; con varios planos se usa la de toda la nube)."""
     rng = np.random.default_rng(semilla)
-    d = np.median(np.linalg.norm(puntos - cam_pos, axis=1))
+    if d is None:
+        d = np.median(np.linalg.norm(puntos - cam_pos, axis=1))
     umbral = 0.01 * d
     mejor = None
     for _ in range(iters):
@@ -192,8 +212,43 @@ def ajustar_plano(puntos, cam_pos, iters=3000, semilla=0):
     if n @ (cam_pos - c) < 0:
         n = -n
     res = np.abs((q - c) @ n)
+    sv = np.linalg.svd(q - c, compute_uv=False)
     return c, n, dict(inliers=int(mejor.sum()), total=len(puntos), umbral=round(float(umbral), 5),
-                      residuo_mediano_rel=round(float(np.median(res) / d), 5), distancia_mediana=round(float(d), 4))
+                      residuo_mediano_rel=round(float(np.median(res) / d), 5), distancia_mediana=round(float(d), 4),
+                      ancho_rel=round(float(sv[1] / max(sv[0], 1e-12)), 4)), mejor
+
+
+def ajustar_planos(pts, cam_pos, maximo):
+    """RANSAC en secuencia: ajusta un plano, quita sus inliers y repite (ADR 0008). El umbral de todos es el
+    1 % de la distancia mediana de toda la nube a la cámara."""
+    d = float(np.median(np.linalg.norm(pts - cam_pos, axis=1)))
+    libres = np.arange(len(pts))
+    planos = []
+    while len(planos) < maximo:
+        if planos and len(libres) < MIN_PUNTOS_PLANO:
+            print(f"planos: quedan {len(libres)} puntos (< {MIN_PUNTOS_PLANO}); se para", flush=True)
+            break
+        c, nrm, pi, m = ajustar_plano(pts[libres], cam_pos, semilla=len(planos), d=d)
+        if planos and (pi["inliers"] < MIN_INLIERS_PLANO or pi["ancho_rel"] < MIN_ANCHO_PLANO):
+            print(f"planos: el plano {len(planos)} tendría {pi['inliers']} inliers y ancho {pi['ancho_rel']}; se para", flush=True)
+            break
+        mask = np.zeros(len(pts), bool)
+        mask[libres[m]] = True
+        pi["total"] = len(pts)
+        planos.append(dict(c=c, n=nrm, info=pi, mask=mask))
+        libres = libres[~m]
+    return planos
+
+
+def ejes_plano(nrm, cam):
+    """u = x de la cámara (cuadro 1) proyectado en el plano; si el plano es casi perpendicular a esa x, y de la cámara."""
+    for eje in ((1, 0, 0), (0, 1, 0)):
+        xcam = np.array(cam.matrix_world.to_3x3() @ Vector(eje))
+        ux = xcam - (xcam @ nrm) * nrm
+        if np.linalg.norm(ux) > 0.2:
+            break
+    ux /= np.linalg.norm(ux)
+    return ux, np.cross(nrm, ux)
 
 
 def extension_plano(sc, cam, n_frames, c, n, ux, vy, w, h, d):
@@ -228,6 +283,19 @@ def extension_plano(sc, cam, n_frames, c, n, ux, vy, w, h, d):
     return min(us), max(us), min(vs), max(vs)
 
 
+def recorte_inliers(q, c, ux, vy, margen):
+    """Caja (u0, u1, v0, v1) de los inliers en (u, v), ampliada `margen` × su lado por cada borde."""
+    u, v = (q - c) @ ux, (q - c) @ vy
+    du, dv = u.max() - u.min(), v.max() - v.min()
+    return u.min() - margen * du, u.max() + margen * du, v.min() - margen * dv, v.max() + margen * dv
+
+
+def cruzar_cajas(a, b):
+    """Intersección de dos cajas (u0, u1, v0, v1); None si no se tocan."""
+    c = max(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), min(a[3], b[3])
+    return c if c[0] < c[1] and c[2] < c[3] else None
+
+
 def desplazamiento(puntos, c, n, ux, vy, d, factor_sigma=1.5):
     """Función (u, v) -> desplazamiento a lo largo de la normal, suavizada con un núcleo gaussiano sobre los
     puntos 3D (sin los que se alejan más del 10 % de la distancia, que no son de esta superficie).
@@ -251,13 +319,14 @@ def desplazamiento(puntos, c, n, ux, vy, d, factor_sigma=1.5):
                    desplazamiento_rel=[round(float(off.min() / d), 4), round(float(off.max() / d), 4)])
 
 
-def crear_plano(sc, c, n, ux, vy, caja, despl=None, celda=None):
+def crear_plano(sc, c, n, ux, vy, caja, despl=None, celda=None, indice=0):
     """Plano con el origen en la esquina (u0, v0). Con despl, una rejilla de celdas de lado `celda` cuyos
     vértices se mueven a lo largo de la normal; el material emite igual (x, y) locales, que siguen siendo
     las coordenadas en el plano del punto de la superficie."""
     u0, u1, v0, v1 = caja
     su, sv = u1 - u0, v1 - v0
-    me = bpy.data.meshes.new("plano")
+    nombre = "plano" if indice == 0 else f"plano.{indice}"
+    me = bpy.data.meshes.new(nombre)
     if despl is None:
         me.from_pydata([(0, 0, 0), (su, 0, 0), (su, sv, 0), (0, sv, 0)], [], [(0, 1, 2, 3)])
     else:
@@ -269,12 +338,12 @@ def crear_plano(sc, c, n, ux, vy, caja, despl=None, celda=None):
         k = lambda i, j: j * (nu + 1) + i
         caras = [(k(i, j), k(i + 1, j), k(i + 1, j + 1), k(i, j + 1)) for j in range(nv) for i in range(nu)]
         me.from_pydata(verts.tolist(), [], caras)
-    ob = bpy.data.objects.new("plano", me)
+    ob = bpy.data.objects.new(nombre, me)
     sc.collection.objects.link(ob)
     o = c + u0 * ux + v0 * vy
     M = Matrix(((ux[0], vy[0], n[0], o[0]), (ux[1], vy[1], n[1], o[1]), (ux[2], vy[2], n[2], o[2]), (0, 0, 0, 1)))
     ob.matrix_world = M
-    mat = bpy.data.materials.new("pase_uv")
+    mat = bpy.data.materials.new("pase_uv" if indice == 0 else f"pase_uv.{indice}")
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
@@ -286,7 +355,7 @@ def crear_plano(sc, c, n, ux, vy, caja, despl=None, celda=None):
     nt.links.new(tc.outputs["Object"], sep.inputs[0])
     nt.links.new(sep.outputs["X"], comb.inputs[0])
     nt.links.new(sep.outputs["Y"], comb.inputs[1])
-    comb.inputs[2].default_value = 1.0
+    comb.inputs[2].default_value = float(indice)  # B = índice del plano (ADR 0008)
     nt.links.new(comb.outputs[0], em.inputs["Color"])
     em.inputs["Strength"].default_value = 1.0
     nt.links.new(em.outputs[0], out.inputs["Surface"])
@@ -372,29 +441,76 @@ def main():
     pts = np.array([t.bundle for t in clip.tracking.tracks if t.has_bundle], np.float64)
     sc.frame_set(1)
     cam_pos = np.array(cam.matrix_world.translation)
-    c, nrm, info["plano"] = ajustar_plano(pts, cam_pos)
-    xcam = np.array(cam.matrix_world.to_3x3() @ Vector((1, 0, 0)))
-    ux = xcam - (xcam @ nrm) * nrm
-    ux /= np.linalg.norm(ux)
-    vy = np.cross(nrm, ux)
-    try:
-        caja = extension_plano(sc, cam, n, c, nrm, ux, vy, w, h, info["plano"]["distancia_mediana"])
-    except RuntimeError as e:
-        fallar(a, info, str(e))
-    despl, celda = None, None
-    if a.superficie == "malla":
-        despl, info["malla"] = desplazamiento(pts, c, nrm, ux, vy, info["plano"]["distancia_mediana"],
-                                               a.factor_sigma)
-        celda = info["malla"]["sigma"] * a.factor_celda
-        nceldas = (caja[1] - caja[0]) * (caja[3] - caja[2]) / celda ** 2
-        if nceldas > 400 ** 2:
-            celda *= math.sqrt(nceldas / 400 ** 2)
-        info["malla"]["celda"] = round(celda, 4)
-        print(f"malla: {info['malla']}", flush=True)
-    ob, M = crear_plano(sc, c, nrm, ux, vy, caja, despl, celda)
-    info["plano"].update(normal=[round(float(v), 4) for v in nrm], tamano_uv=[round(caja[1] - caja[0], 4), round(caja[3] - caja[2], 4)],
-                         matriz=[list(map(float, fila)) for fila in M])
-    print(f"plano: {info['plano']}", flush=True)
+    planos = ajustar_planos(pts, cam_pos, a.planos)
+    if not planos:
+        fallar(a, info, "no se pudo ajustar ningún plano")
+    d = planos[0]["info"]["distancia_mediana"]
+    for k, pl in enumerate(planos):
+        sc.frame_set(1)  # ejes con la cámara del cuadro 1; extension_plano mueve el cuadro
+        pl["ux"], pl["vy"] = ejes_plano(pl["n"], cam)
+        try:
+            vista = extension_plano(sc, cam, n, pl["c"], pl["n"], pl["ux"], pl["vy"], w, h, d)
+        except RuntimeError as e:
+            if k == 0:
+                fallar(a, info, str(e))
+            print(f"plano {k}: {e}; se descarta", flush=True)
+            pl["caja"] = None
+            continue
+        if len(planos) == 1:
+            pl["caja"] = vista  # un solo plano: sin recorte, igual que antes de ADR 0008
+        else:
+            pl["recorte"] = recorte_inliers(pts[pl["mask"]], pl["c"], pl["ux"], pl["vy"], a.margen_recorte)
+            pl["caja"] = cruzar_cajas(vista, pl["recorte"])
+            if pl["caja"] is None:
+                print(f"plano {k}: el recorte no cae en lo que ve la cámara; se descarta", flush=True)
+    planos = [pl for pl in planos if pl["caja"] is not None]
+    # puntos de la malla de cada plano: con un plano, todos (como antes); con varios, cada punto va al plano más
+    # cercano entre los que tienen su (u, v) dentro del recorte (desplazamiento descarta los de más de 0,1 d)
+    asignado = np.full(len(pts), -1)
+    if len(planos) == 1:
+        asignado[:] = 0
+    else:
+        dist = np.full((len(planos), len(pts)), np.inf)
+        for k, pl in enumerate(planos):
+            u, v = (pts - pl["c"]) @ pl["ux"], (pts - pl["c"]) @ pl["vy"]
+            u0, u1, v0, v1 = pl["caja"]
+            dentro = (u >= u0) & (u <= u1) & (v >= v0) & (v <= v1)
+            dist[k, dentro] = np.abs((pts[dentro] - pl["c"]) @ pl["n"])
+        ok = np.isfinite(dist.min(0))
+        asignado[ok] = dist.argmin(0)[ok]
+
+    info["planos"] = []
+    for k, pl in enumerate(planos):
+        c, nrm, ux, vy, caja = pl["c"], pl["n"], pl["ux"], pl["vy"], pl["caja"]
+        despl, celda, malla = None, None, None
+        if a.superficie == "malla":
+            propios = pts[asignado == k]
+            if (np.abs((propios - c) @ nrm) < 0.1 * d).sum() >= 3:
+                despl, malla = desplazamiento(propios, c, nrm, ux, vy, d, a.factor_sigma)
+                celda = malla["sigma"] * a.factor_celda
+                nceldas = (caja[1] - caja[0]) * (caja[3] - caja[2]) / celda ** 2
+                if nceldas > 400 ** 2:
+                    celda *= math.sqrt(nceldas / 400 ** 2)
+                malla["celda"] = round(celda, 4)
+            else:
+                print(f"plano {k}: menos de 3 puntos para la malla; queda plano", flush=True)
+            print(f"malla{'' if k == 0 else f' {k}'}: {malla}", flush=True)
+        ob, M = crear_plano(sc, c, nrm, ux, vy, caja, despl, celda, indice=k)
+        pi = pl["info"]
+        pi.update(normal=[round(float(v), 4) for v in nrm], tamano_uv=[round(caja[1] - caja[0], 4), round(caja[3] - caja[2], 4)],
+                  matriz=[list(map(float, fila)) for fila in M])
+        if k == 0:
+            info["plano"] = pi  # campos de antes de ADR 0008, del primer plano
+            if malla is not None:
+                info["malla"] = malla
+        print(f"plano{'' if k == 0 else f' {k}'}: {pi}", flush=True)
+        info["planos"].append(dict(
+            indice=k, centro=[float(v) for v in c], normal=[float(v) for v in nrm], eje_u=[float(v) for v in ux],
+            eje_v=[float(v) for v in vy], extension_uv=[float(v) for v in caja],
+            recorte_uv=[float(v) for v in pl["recorte"]] if "recorte" in pl else None,
+            inliers=pi["inliers"], total=pi["total"], residuo_mediano_rel=pi["residuo_mediano_rel"],
+            ancho_rel=pi["ancho_rel"], puntos_asignados=int((asignado == k).sum()), malla=malla, matriz=pi["matriz"]))
+    print(f"planos: {len(planos)} ({', '.join(str(p['info']['inliers']) for p in planos)} inliers)", flush=True)
 
     camaras = []
     for f in range(1, n + 1):
