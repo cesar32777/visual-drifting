@@ -46,6 +46,8 @@ def args():
     ap.add_argument("--superficie", choices=["plano", "malla"], default="malla",
                     help="malla: el plano subdividido y desplazado por los puntos 3D (la pared no es un plano exacto); "
                          "en ladrillo bajó el corrimiento contra el lienzo de piezas (p95 3,6 -> 2,7 px). plano: un solo plano")
+    ap.add_argument("--factor-sigma", type=float, default=1.5, help="malla: sigma = factor × separación mediana")
+    ap.add_argument("--factor-celda", type=float, default=0.25, help="malla: celda = factor × sigma (tope 400² celdas)")
     ap.add_argument("--solo-solve", action="store_true", help="no renderiza el pase")
     return ap.parse_args(argv)
 
@@ -193,10 +195,10 @@ def extension_plano(sc, cam, n_frames, c, n, ux, vy, w, h, d):
     return min(us), max(us), min(vs), max(vs)
 
 
-def desplazamiento(puntos, c, n, ux, vy, d):
+def desplazamiento(puntos, c, n, ux, vy, d, factor_sigma=1.5):
     """Función (u, v) -> desplazamiento a lo largo de la normal, suavizada con un núcleo gaussiano sobre los
     puntos 3D (sin los que se alejan más del 10 % de la distancia, que no son de esta superficie).
-    Sigma = 1,5 veces la separación mediana entre vecinos en el plano. Lejos de los puntos tiende a la mediana
+    Sigma = factor_sigma (1,5 por defecto) veces la separación mediana entre vecinos en el plano. Lejos de los puntos tiende a la mediana
     de los desplazamientos (un punto de peso fijo, el de uno a 2 sigma): si siguiera al punto más cercano, entre
     dos puntos lejanos quedaría un escalón que en vista rasante es una pared de frente a la cámara."""
     off = (puntos - c) @ n
@@ -205,7 +207,7 @@ def desplazamiento(puntos, c, n, ux, vy, d):
     off = off[ok]
     dd = np.linalg.norm(uv[:, None] - uv[None], axis=2)
     np.fill_diagonal(dd, np.inf)
-    sigma = 1.5 * float(np.median(dd.min(1)))
+    sigma = factor_sigma * float(np.median(dd.min(1)))
     off_med, w_fondo = float(np.median(off)), math.exp(-2.0)
 
     def f(q):
@@ -324,8 +326,9 @@ def main():
     caja = extension_plano(sc, cam, n, c, nrm, ux, vy, w, h, info["plano"]["distancia_mediana"])
     despl, celda = None, None
     if a.superficie == "malla":
-        despl, info["malla"] = desplazamiento(pts, c, nrm, ux, vy, info["plano"]["distancia_mediana"])
-        celda = info["malla"]["sigma"] / 4
+        despl, info["malla"] = desplazamiento(pts, c, nrm, ux, vy, info["plano"]["distancia_mediana"],
+                                               a.factor_sigma)
+        celda = info["malla"]["sigma"] * a.factor_celda
         nceldas = (caja[1] - caja[0]) * (caja[3] - caja[2]) / celda ** 2
         if nceldas > 400 ** 2:
             celda *= math.sqrt(nceldas / 400 ** 2)

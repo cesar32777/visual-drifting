@@ -27,3 +27,10 @@ Los valores de los sliders se guardan en el mismo `meta.json` del elemento, los 
 - Sin verificar: que el cuerpo del shader compile en el módulo `gpu` de Blender 5.3 con solo cambiar las declaraciones.
 - Primera prueba (2026-11-26, clip de ladrillo, `herramientas/tracking/pase_uv.py`): una pared real no es un plano exacto. Con un solo plano el pase se corre hasta ~14 px donde la pared se aparta 2-3 % de la profundidad. La superficie es el plano desplazado a lo largo de su normal según los puntos 3D del tracking (`--superficie malla`); sigue saliendo un EXR con las coordenadas en el plano. Residuo contra el cuadro 0: 0,81 px con malla, 1,03 px con plano y 0,75 px con la homografía del prototipo del [0007](0007-mapa-de-piezas-en-coordenadas-del-plano.md). Entre cuadros cercanos la malla queda en 0,53-0,68 px y la homografía en 1,5-2,8 px. El mapa de piezas del 0007 se dibuja sobre un lienzo armado con homografías; con el pase UV, el lienzo debería armarse en las coordenadas del pase.
 - La malla es el default de `pase_uv.py`. Con el lienzo propio de cada método (`herramientas/tracking/lienzo_uv.py`), el corrimiento p95 es 2,7 px con la malla y 8,5 px con la homografía.
+- Pendientes cerrados el 2026-11-26:
+  - Con la malla corregida, el residuo contra el cuadro 0 queda igual (0,82 px).
+  - SAM saca 113 piezas sobre el lienzo de la malla.
+  - El tamaño de celda casi no influye. Un sigma más chico (0,75 × separación) baja el p95 lejos de los puntos de 3,6 a 2,5 px. El valor por defecto no cambió: es un solo clip.
+- Límite: en un clip de calle con la cámara avanzando (Pexels 9834836), el solve automático de Blender no arranca. Con focal libre da 54 px de error. Con focal fija responde «no good keyframes».
+  - Antes de cargar el pase en la app hace falta elegir los keyframes a mano o pedir clips con más paralaje lateral.
+  - En esa calle, además, un solo plano (o la malla sobre él) no cubriría el piso y las dos paredes.
