@@ -49,6 +49,10 @@ def args():
     ap.add_argument("--factor-sigma", type=float, default=1.5, help="malla: sigma = factor × separación mediana")
     ap.add_argument("--factor-celda", type=float, default=0.25, help="malla: celda = factor × sigma (tope 400² celdas)")
     ap.add_argument("--solo-solve", action="store_true", help="no renderiza el pase")
+    ap.add_argument("--detectar-cada", type=int, default=0, metavar="K",
+                    help="0 = detecta solo en el cuadro 1 y el último; K > 0 detecta también cada K cuadros y sigue en ambos sentidos")
+    ap.add_argument("--keyframes", type=int, nargs=2, metavar=("A", "B"),
+                    help="cuadros clave del solve (base 1); desactiva la selección automática")
     return ap.parse_args(argv)
 
 
@@ -69,22 +73,47 @@ def trackear(clip, sc, a, n):
     tr = clip.tracking
     t0 = time.time()
     sp = bpy.context.space_data
-    for frame, atras in ((1, False), (n, True)):
+    if a.detectar_cada > 0:
+        # detecciones en 1, 1+K, 1+2K, ... y en n; desde cada una se sigue hacia adelante y hacia atrás
+        plan = [(f, (False, True)) for f in sorted(set(range(1, n + 1, a.detectar_cada)) | {n})]
+    else:
+        plan = [(1, (False,)), (n, (True,))]
+    w, h = clip.size
+    for frame, sentidos in plan:
         # con sc.frame_current = frame el editor de clip seguía en el cuadro 1: los puntos de la segunda
         # detección quedaban en el cuadro 1 con una sola marca y sin bundle
         sc.frame_set(frame)
         sp.clip_user.frame_current = frame
         bpy.ops.clip.select_all(action="DESELECT")
+        previas = [t.markers.find_frame(frame, exact=True).co[:] for t in tr.tracks
+                   if t.markers.find_frame(frame, exact=True) is not None]
         antes = set(t.name for t in tr.tracks)
         bpy.ops.clip.detect_features(threshold=a.umbral_deteccion, min_distance=a.distancia_minima, margin=16)
         nuevos = [t for t in tr.tracks if t.name not in antes]
+        duplicados = 0
+        if a.detectar_cada > 0 and previas:
+            # descarta lo detectado a menos de media distancia mínima de una pista que ya existe en este cuadro
+            pv = np.array(previas) * np.array([w, h])
+            for t in list(nuevos):
+                p = np.array(t.markers.find_frame(frame, exact=True).co[:]) * np.array([w, h])
+                if np.min(np.hypot(*(pv - p).T)) < a.distancia_minima / 2:
+                    bpy.ops.clip.select_all(action="DESELECT")
+                    t.select = True
+                    bpy.ops.clip.delete_track()
+                    nuevos.remove(t)
+                    duplicados += 1
         en_frame = sum(t.markers.find_frame(frame, exact=True) is not None for t in nuevos)
-        bpy.ops.clip.select_all(action="DESELECT")
-        for t in nuevos:
-            t.select = True
-        bpy.ops.clip.track_markers(backwards=atras, sequence=True)
+        for atras in sentidos:
+            if frame == (1 if atras else n):
+                continue  # no hay hacia dónde seguir
+            sc.frame_set(frame)
+            sp.clip_user.frame_current = frame
+            bpy.ops.clip.select_all(action="DESELECT")
+            for t in nuevos:
+                t.select = True
+            bpy.ops.clip.track_markers(backwards=atras, sequence=True)
         marcas = [len(t.markers) for t in nuevos]
-        print(f"deteccion en {frame}: {len(nuevos)} puntos, {en_frame} con marca en {frame}, "
+        print(f"deteccion en {frame}: {len(nuevos)} puntos ({duplicados} descartados por duplicar), {en_frame} con marca en {frame}, "
               f"marcas por punto mediana {np.median(marcas) if marcas else 0}, "
               f"{sum(m > 1 for m in marcas)} con mas de una", flush=True)
         if nuevos and en_frame < len(nuevos):
@@ -92,10 +121,12 @@ def trackear(clip, sc, a, n):
     return round(time.time() - t0, 1)
 
 
-def resolver(clip, focal_px, refinar_focal=True, distorsion=False):
+def resolver(clip, focal_px, refinar_focal=True, distorsion=False, keyframes=None):
     tr = clip.tracking
     tr.camera.focal_length_pixels = focal_px
-    tr.settings.use_keyframe_selection = True
+    tr.settings.use_keyframe_selection = keyframes is None
+    if keyframes is not None:
+        tr.objects.active.keyframe_a, tr.objects.active.keyframe_b = keyframes
     tr.settings.refine_intrinsics_focal_length = refinar_focal
     tr.settings.refine_intrinsics_radial_distortion = distorsion
     bpy.ops.clip.solve_camera()
@@ -192,6 +223,8 @@ def extension_plano(sc, cam, n_frames, c, n, ux, vy, w, h, d):
                     continue
                 us.append((x - c) @ ux)
                 vs.append((x - c) @ vy)
+    if not us:
+        raise RuntimeError("el plano no se cruza con ningún rayo de la cámara")
     return min(us), max(us), min(vs), max(vs)
 
 
@@ -284,6 +317,18 @@ def preparar_render(sc, w, h):
     sc.world.color = (0, 0, 0)
 
 
+def fallar(a, info, msg):
+    """Guarda el info que haya y termina con un mensaje de una línea, sin traceback."""
+    info["error"] = msg
+    try:
+        with open(os.path.join(a.salida, "camara.json"), "w", encoding="utf-8") as fh:
+            json.dump(info, fh, indent=1, ensure_ascii=False)
+    except Exception:
+        pass
+    print(f"ERROR: {msg}", flush=True)
+    sys.exit(1)
+
+
 def main():
     a = args()
     os.makedirs(os.path.join(a.salida, "uv"), exist_ok=True)
@@ -297,17 +342,26 @@ def main():
     sc.frame_start, sc.frame_end = 1, n
     sc.active_clip = clip
     info = dict(clip=a.clip, cuadros=n, tamano=[w, h])
+    if a.keyframes:
+        info["keyframes"] = a.keyframes
 
     with contexto_clip(clip):
         info["s_tracking"] = trackear(clip, sc, a, n)
         t = time.time()
-        info["solve_1"] = resolver(clip, a.focal, not a.focal_fija, a.distorsion)
+        try:
+            info["solve_1"] = resolver(clip, a.focal, not a.focal_fija, a.distorsion, a.keyframes)
+        except RuntimeError as e:
+            fallar(a, info, f"solve 1 falló: {str(e).strip().splitlines()[0]}")
         print(f"solve 1: {info['solve_1']}", flush=True)
         if a.error_limpieza > 0:
             sc.frame_current = 1
             bpy.ops.clip.select_all(action="SELECT")
             bpy.ops.clip.clean_tracks(frames=10, error=a.error_limpieza, action="DELETE_TRACK")
-            info["solve_2"] = resolver(clip, clip.tracking.camera.focal_length_pixels, not a.focal_fija, a.distorsion)
+            try:
+                info["solve_2"] = resolver(clip, clip.tracking.camera.focal_length_pixels, not a.focal_fija,
+                                           a.distorsion, a.keyframes)
+            except RuntimeError as e:
+                fallar(a, info, f"solve 2 falló: {str(e).strip().splitlines()[0]}")
             print(f"solve 2 (tras limpiar): {info['solve_2']}", flush=True)
         info["s_solve"] = round(time.time() - t, 1)
 
@@ -323,7 +377,10 @@ def main():
     ux = xcam - (xcam @ nrm) * nrm
     ux /= np.linalg.norm(ux)
     vy = np.cross(nrm, ux)
-    caja = extension_plano(sc, cam, n, c, nrm, ux, vy, w, h, info["plano"]["distancia_mediana"])
+    try:
+        caja = extension_plano(sc, cam, n, c, nrm, ux, vy, w, h, info["plano"]["distancia_mediana"])
+    except RuntimeError as e:
+        fallar(a, info, str(e))
     despl, celda = None, None
     if a.superficie == "malla":
         despl, info["malla"] = desplazamiento(pts, c, nrm, ux, vy, info["plano"]["distancia_mediana"],

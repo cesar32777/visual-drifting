@@ -34,3 +34,6 @@ Los valores de los sliders se guardan en el mismo `meta.json` del elemento, los 
 - Límite: en un clip de calle con la cámara avanzando (Pexels 9834836), el solve automático de Blender no arranca. Con focal libre da 54 px de error. Con focal fija responde «no good keyframes».
   - Antes de cargar el pase en la app hace falta elegir los keyframes a mano o pedir clips con más paralaje lateral.
   - En esa calle, además, un solo plano (o la malla sobre él) no cubriría el piso y las dos paredes.
+- Con `--keyframes 1 30` y `--detectar-cada 20` (más umbral 0,1), el solve de la calle funciona: 0,34 px y 145 pistas. Pero la focal libre cae a 495 px.
+  - El plano único toma solo la fachada izquierda (51 de 145 puntos) y el corrimiento sube a 3,75 / 13,5 px.
+  - Para escenas con piso y paredes, una sola superficie no basta: se decide aparte entre varios planos y profundidad densa.
