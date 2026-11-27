@@ -240,15 +240,21 @@ def ajustar_planos(pts, cam_pos, maximo):
     return planos
 
 
-def ejes_plano(nrm, cam):
-    """u = x de la cámara (cuadro 1) proyectado en el plano; si el plano es casi perpendicular a esa x, y de la cámara."""
-    for eje in ((1, 0, 0), (0, 1, 0)):
-        xcam = np.array(cam.matrix_world.to_3x3() @ Vector(eje))
-        ux = xcam - (xcam @ nrm) * nrm
-        if np.linalg.norm(ux) > 0.2:
-            break
+def ejes_plano(nrm, c, cam):
+    """Ejes (u, v) del plano vistos desde la cámara del cuadro 1: v hacia arriba, u hacia la derecha.
+
+    v = y de la cámara proyectada en el plano, u = v × n, con n hacia la cámara. Si el plano es casi
+    perpendicular a esa y (un piso visto desde arriba), u = x de la cámara proyectada, v = n × u."""
+    r = cam.matrix_world.to_3x3()
+    xcam, ycam = (np.array(r @ Vector(e)) for e in ((1, 0, 0), (0, 1, 0)))
+    n = nrm if nrm @ (np.array(cam.matrix_world.translation) - c) >= 0 else -nrm  # n hacia la cámara
+    vy = ycam - (ycam @ n) * n
+    if np.linalg.norm(vy) > 0.2:
+        vy /= np.linalg.norm(vy)
+        return np.cross(vy, n), vy
+    ux = xcam - (xcam @ n) * n
     ux /= np.linalg.norm(ux)
-    return ux, np.cross(nrm, ux)
+    return ux, np.cross(n, ux)
 
 
 def extension_plano(sc, cam, n_frames, c, n, ux, vy, w, h, d):
@@ -447,7 +453,7 @@ def main():
     d = planos[0]["info"]["distancia_mediana"]
     for k, pl in enumerate(planos):
         sc.frame_set(1)  # ejes con la cámara del cuadro 1; extension_plano mueve el cuadro
-        pl["ux"], pl["vy"] = ejes_plano(pl["n"], cam)
+        pl["ux"], pl["vy"] = ejes_plano(pl["n"], pl["c"], cam)
         try:
             vista = extension_plano(sc, cam, n, pl["c"], pl["n"], pl["ux"], pl["vy"], w, h, d)
         except RuntimeError as e:
