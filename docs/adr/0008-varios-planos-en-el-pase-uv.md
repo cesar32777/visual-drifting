@@ -21,7 +21,10 @@ Una escena con piso y paredes no cabe en un solo plano. En el clip de la calle (
 - **Contrato del EXR:** R = u y G = v, en el sistema propio de cada plano. B = índice del plano (0, 1, 2…; −1 o sin cobertura donde no hay plano). A = cobertura. Un pase de un solo plano tiene B = 0, así que los lectores actuales siguen funcionando si ignoran B.
 - `camara.json` lista los planos con su centro, normal, ejes u/v, extensión e inliers.
 - El lienzo de [0007](0007-mapa-de-piezas-en-coordenadas-del-plano.md) se arma por plano: un lienzo y un mapa de piezas por cada índice.
-- Sin verificar: si la focal libre de 495 px de la calle es correcta, cómo se comporta con 3 planos o más (piso incluido) y las piezas SAM por plano.
+- Sin verificar: cómo se comporta con 3 planos o más (piso incluido) y las piezas SAM por plano.
+- Focal (2026-11-27): con la focal fija entre 500 y 1000, el error del solve y el paralelismo de las fachadas no cambian de forma clara, así que ninguna métrica elige una focal. Con la focal libre, el solve no repite la misma focal entre corridas (496,7 y 505,9), y con 505,9 aparece un tercer plano de 10 inliers.
+- La malla desplazada no sirve en paredes vistas casi de canto. Sus bultos tapan la superficie de detrás y dejan manchas sin mapa en el lienzo. Con `--superficie plano`, la fachada izquierda queda sin manchas: 1,16 / 7,2 px y el doble de parches. En planos rasantes hay que usar el plano liso o limitar la altura de la malla.
+- Los ejes (u, v) de cada plano salen de la x de la cámara proyectada. Con la pared casi de canto, esa proyección es corta y el lienzo sale girado unos 180°, espejado. Pendiente: tomar v de la y de la cámara, y u = v × n.
 - Primera prueba (2026-11-27, calle, `--planos 4`): RANSAC se para en 2 planos, porque el tercero tendría 11 inliers y sería casi una recta.
   - Los dos planos son las dos fachadas: 51 y 38 inliers, 29 % y 35 % del cuadro.
   - Corrimiento en el lienzo (mediana / p95): 1,25 / 9,75 px y 0,60 / 8,23 px. Con el plano único era 3,75 / 13,5.
