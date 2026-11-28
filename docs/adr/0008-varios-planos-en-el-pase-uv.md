@@ -34,4 +34,5 @@ Una escena con piso y paredes no cabe en un solo plano. En el clip de la calle (
   - Corrimiento en el lienzo (mediana / p95): 1,25 / 9,75 px y 0,60 / 8,23 px. Con el plano único era 3,75 / 13,5.
   - El piso no sale como plano: tiene pocos puntos trackeados. El piso, el cielo y el fondo (36 %) quedan sin pase.
   - El recorte (caja en u, v de los inliers con un margen del 20 %) hace que los planos se pasen un poco hacia el cielo por arriba.
+  - `--margen-arriba` (2026-11-28) separa el margen del borde v máximo; `camara.json` guarda los dos márgenes. Como v no coincide con la vertical del edificio, el techo cae en diagonal y ningún margen en v sigue la cornisa. En la calle, 0 mide mejor que 0,2 y 0,05 mete outliers; por eso el default es 0. Detalle en `D:/drifting-video/pruebas/2026-11-28-piezas-por-plano/LEEME.md`.
 - Cambio de contrato: B vale 0 donde hay un solo plano (antes valía 1); ningún lector lo usaba. Con `--planos 1`, el ladrillo da los mismos números que antes: 0,411 px, y lienzo 0,807 / 2,725.

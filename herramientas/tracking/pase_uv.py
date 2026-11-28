@@ -70,6 +70,8 @@ def args():
                     help="máximo de planos por RANSAC en secuencia (ADR 0008); 1 = un plano sin recorte, como antes")
     ap.add_argument("--margen-recorte", type=float, default=0.2,
                     help="con varios planos: la caja (u, v) de los inliers se amplía esta fracción de su lado por cada borde")
+    ap.add_argument("--margen-arriba", type=float, default=0.0,
+                    help="margen del borde v máximo (arriba); 0 deja el borde en el inlier más alto (2026-11-28: con 0,2 o 0,05 entra cielo o salen outliers)")
     return ap.parse_args(argv)
 
 
@@ -289,11 +291,14 @@ def extension_plano(sc, cam, n_frames, c, n, ux, vy, w, h, d):
     return min(us), max(us), min(vs), max(vs)
 
 
-def recorte_inliers(q, c, ux, vy, margen):
-    """Caja (u0, u1, v0, v1) de los inliers en (u, v), ampliada `margen` × su lado por cada borde."""
+def recorte_inliers(q, c, ux, vy, margen, margen_arriba=None):
+    """Caja (u0, u1, v0, v1) de los inliers en (u, v), ampliada `margen` × su lado por cada borde
+    (el borde v máximo, arriba, usa `margen_arriba` si se da)."""
+    if margen_arriba is None:
+        margen_arriba = margen
     u, v = (q - c) @ ux, (q - c) @ vy
     du, dv = u.max() - u.min(), v.max() - v.min()
-    return u.min() - margen * du, u.max() + margen * du, v.min() - margen * dv, v.max() + margen * dv
+    return u.min() - margen * du, u.max() + margen * du, v.min() - margen * dv, v.max() + margen_arriba * dv
 
 
 def cruzar_cajas(a, b):
@@ -465,7 +470,7 @@ def main():
         if len(planos) == 1:
             pl["caja"] = vista  # un solo plano: sin recorte, igual que antes de ADR 0008
         else:
-            pl["recorte"] = recorte_inliers(pts[pl["mask"]], pl["c"], pl["ux"], pl["vy"], a.margen_recorte)
+            pl["recorte"] = recorte_inliers(pts[pl["mask"]], pl["c"], pl["ux"], pl["vy"], a.margen_recorte, a.margen_arriba)
             pl["caja"] = cruzar_cajas(vista, pl["recorte"])
             if pl["caja"] is None:
                 print(f"plano {k}: el recorte no cae en lo que ve la cámara; se descarta", flush=True)
@@ -486,6 +491,9 @@ def main():
         asignado[ok] = dist.argmin(0)[ok]
 
     info["planos"] = []
+    if len(planos) > 1:
+        info["margen_recorte"] = a.margen_recorte
+        info["margen_arriba"] = a.margen_recorte if a.margen_arriba is None else a.margen_arriba
     for k, pl in enumerate(planos):
         c, nrm, ux, vy, caja = pl["c"], pl["n"], pl["ux"], pl["vy"], pl["caja"]
         despl, celda, malla = None, None, None
