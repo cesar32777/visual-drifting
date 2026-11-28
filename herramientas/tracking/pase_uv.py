@@ -6,6 +6,8 @@ Pasos:
   3. Ajusta planos a la nube de puntos 3D con RANSAC en secuencia (ADR 0008): el primero es la pared o el suelo
      dominante; con --planos N > 1 se quitan sus inliers y se repite, hasta N planos o hasta que queden menos de
      MIN_PUNTOS_PLANO puntos (o el plano nuevo tenga menos de MIN_INLIERS_PLANO inliers o sea casi una recta).
+     Ejes (u, v) de cada plano: v = y de la cámara del cuadro 1 proyectada; con --ejes horizontales (default) se
+     giran para que las líneas horizontales de la pared en el cuadro 1 (cornisa, hiladas) queden sobre u.
   4. Crea cada superficie en la escena: por defecto (--superficie malla) el plano subdividido y desplazado a lo
      largo de su normal según sus puntos 3D; con --superficie plano, el plano solo. Su material emite
      (x, y, índice) en coordenadas locales del plano, con el origen en una esquina para que sean positivas.
@@ -72,6 +74,9 @@ def args():
                     help="con varios planos: la caja (u, v) de los inliers se amplía esta fracción de su lado por cada borde")
     ap.add_argument("--margen-arriba", type=float, default=0.0,
                     help="margen del borde v máximo (arriba); 0 deja el borde en el inlier más alto (2026-11-28: con 0,2 o 0,05 entra cielo o salen outliers)")
+    ap.add_argument("--ejes", choices=["horizontales", "camara"], default="horizontales",
+                    help="horizontales: gira (u, v) para que las líneas horizontales de la pared (cornisa, hiladas) queden en u, "
+                         "medidas en el cuadro 1; si no hay un pico claro, queda como camara. camara: v = y de la cámara proyectada")
     return ap.parse_args(argv)
 
 
@@ -257,6 +262,84 @@ def ejes_plano(nrm, c, cam):
     ux = xcam - (xcam @ n) * n
     ux /= np.linalg.norm(ux)
     return ux, np.cross(n, ux)
+
+
+def suavizar_caja(a, r):
+    """Promedio de `a` en una ventana de (2r+1)² con sumas acumuladas (bordes repetidos)."""
+    k = 2 * r + 1
+    p = np.pad(a, ((r + 1, r), (r + 1, r)), mode="edge").cumsum(0).cumsum(1)
+    return (p[k:, k:] - p[:-k, k:] - p[k:, :-k] + p[:-k, :-k]) / k ** 2
+
+
+def bordes_cuadro(clip_path):
+    """Gris del primer cuadro del video (fila 0 arriba) y su tensor de estructura: (fuerza, coherencia, ángulo del
+    gradiente). Blender da el cuadro 1 de un MOVIE con image.pixels, en espacio de pantalla y de abajo arriba."""
+    img = bpy.data.images.load(clip_path)
+    w, h = img.size
+    a = np.empty(w * h * 4, np.float32)
+    img.pixels.foreach_get(a)
+    bpy.data.images.remove(img)
+    g = a.reshape(h, w, 4)[::-1, :, :3].mean(2).astype(np.float64)
+    gx, gy = np.zeros_like(g), np.zeros_like(g)
+    gx[:, 1:-1] = (g[:, 2:] - g[:, :-2]) / 2
+    gy[1:-1] = (g[2:] - g[:-2]) / 2
+    jxx, jyy, jxy = (suavizar_caja(x, 2) for x in (gx * gx, gy * gy, gx * gy))
+    fuerza = np.sqrt((jxx - jyy) ** 2 + 4 * jxy ** 2)
+    return fuerza, fuerza / np.maximum(jxx + jyy, 1e-12), 0.5 * np.arctan2(2 * jxy, jxx - jyy)
+
+
+# --ejes horizontales: ventana de búsqueda (± grados alrededor de u) y pico mínimo: fracción del peso de la ventana
+# en el bin suavizado del pico (uniforme = 0,01). Calle (2026-11-28): fachadas 0,036 y 0,075; ladrillo 0,015 (sin
+# pico claro: las hiladas son irregulares y el ángulo cambia de -7,8 a -2,3° entre cuadros), así que queda como antes.
+VENTANA_HORIZONTAL = 25
+PICO_HORIZONTAL = 0.025
+
+
+def giro_horizontal(bordes, cam, f, cx, cy, c, n, ux, vy, caja):
+    """Ángulo (grados, de u hacia v) de las líneas casi horizontales de la pared en el cuadro 1, o None si no hay pico.
+
+    Cada píxel de borde de la zona del plano (rayo que cae dentro de `caja` en (u, v)) da una dirección en el plano:
+    el plano que forman la cámara y la línea del borde corta la pared en n × m. Se toma la moda (ponderada por la
+    fuerza del borde) de esos ángulos dentro de ±VENTANA_HORIZONTAL°. Con la focal fija mal puesta, las verticales
+    y las horizontales no quedan a 90° en la reconstrucción (calle: ~24° de diferencia), así que se alinea la
+    cornisa, que es lo que corta el recorte de arriba."""
+    fuerza, coh, ang = bordes
+    h, w = fuerza.shape
+    r = cam.matrix_world.to_3x3()
+    R = np.array([[r[i][j] for j in range(3)] for i in range(3)])
+    o = np.array(cam.matrix_world.translation)
+    Y, X = np.mgrid[0:h, 0:w].astype(np.float64)
+    rayo = np.stack([(X - cx) / f, -(Y - cy) / f, -np.ones_like(X)], -1) @ R.T
+    den = rayo @ n
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = ((c - o) @ n) / den
+    q = o + t[..., None] * rayo - c
+    qu, qv = q @ ux, q @ vy
+    zona = (t > 0) & (qu > caja[0]) & (qu < caja[1]) & (qv > caja[2]) & (qv < caja[3])
+    if zona.sum() < 1000:
+        return None, dict(pixeles=int(zona.sum()))
+    sel = zona & (coh > 0.6) & (fuerza > np.percentile(fuerza[zona], 70))
+    borde = np.stack([-np.sin(ang[sel]), -np.cos(ang[sel]), np.zeros(sel.sum())], -1) @ R.T  # (ex, -ey, 0) en cámara
+    d = np.cross(n, np.cross(rayo[sel], borde))
+    th = (np.degrees(np.arctan2(d @ vy, d @ ux)) + 90) % 180 - 90
+    pes = fuerza[sel]
+    cerca = np.abs(th) < VENTANA_HORIZONTAL
+    hist, bins = np.histogram(th[cerca], bins=4 * VENTANA_HORIZONTAL, range=(-VENTANA_HORIZONTAL, VENTANA_HORIZONTAL),
+                              weights=pes[cerca])
+    hs = np.convolve(hist, np.ones(5) / 5, "same")
+    k = int(np.argmax(hs))
+    pico = float(hs[k] / max(hs.sum(), 1e-12))
+    centro = 0.5 * (bins[k] + bins[k + 1])
+    cerca_pico = cerca & (np.abs(th - centro) < 2)
+    giro = float(np.average(th[cerca_pico], weights=pes[cerca_pico]))
+    info = dict(pixeles=int(zona.sum()), bordes=int(sel.sum()), pico=round(pico, 4), giro_grados=round(giro, 2))
+    return (giro if pico >= PICO_HORIZONTAL else None), info
+
+
+def girar_ejes(ux, vy, grados):
+    """Gira (u, v) en el plano: u pasa a la dirección a `grados` de u hacia v (sin espejar)."""
+    a = math.radians(grados)
+    return math.cos(a) * ux + math.sin(a) * vy, -math.sin(a) * ux + math.cos(a) * vy
 
 
 def extension_plano(sc, cam, n_frames, c, n, ux, vy, w, h, d):
@@ -456,9 +539,20 @@ def main():
     if not planos:
         fallar(a, info, "no se pudo ajustar ningún plano")
     d = planos[0]["info"]["distancia_mediana"]
+    bordes = bordes_cuadro(a.clip) if a.ejes == "horizontales" else None
+    tc = clip.tracking.camera
     for k, pl in enumerate(planos):
         sc.frame_set(1)  # ejes con la cámara del cuadro 1; extension_plano mueve el cuadro
         pl["ux"], pl["vy"] = ejes_plano(pl["n"], pl["c"], cam)
+        if bordes is not None:
+            zona = recorte_inliers(pts[pl["mask"]], pl["c"], pl["ux"], pl["vy"], a.margen_recorte)
+            giro, gi = giro_horizontal(bordes, cam, tc.focal_length_pixels, tc.principal_point_pixels[0],
+                                       h - tc.principal_point_pixels[1], pl["c"], pl["n"], pl["ux"], pl["vy"], zona)
+            gi["aplicado"] = giro is not None
+            pl["info"]["ejes_horizontales"] = gi
+            print(f"plano {k}: horizontales {gi}{'' if giro is not None else ' (sin pico claro: ejes de la cámara)'}", flush=True)
+            if giro is not None:
+                pl["ux"], pl["vy"] = girar_ejes(pl["ux"], pl["vy"], giro)
         try:
             vista = extension_plano(sc, cam, n, pl["c"], pl["n"], pl["ux"], pl["vy"], w, h, d)
         except RuntimeError as e:
@@ -491,6 +585,7 @@ def main():
         asignado[ok] = dist.argmin(0)[ok]
 
     info["planos"] = []
+    info["ejes"] = a.ejes
     if len(planos) > 1:
         info["margen_recorte"] = a.margen_recorte
         info["margen_arriba"] = a.margen_recorte if a.margen_arriba is None else a.margen_arriba
@@ -523,7 +618,8 @@ def main():
             eje_v=[float(v) for v in vy], extension_uv=[float(v) for v in caja],
             recorte_uv=[float(v) for v in pl["recorte"]] if "recorte" in pl else None,
             inliers=pi["inliers"], total=pi["total"], residuo_mediano_rel=pi["residuo_mediano_rel"],
-            ancho_rel=pi["ancho_rel"], puntos_asignados=int((asignado == k).sum()), malla=malla, matriz=pi["matriz"]))
+            ancho_rel=pi["ancho_rel"], puntos_asignados=int((asignado == k).sum()), malla=malla, matriz=pi["matriz"],
+            ejes_horizontales=pi.get("ejes_horizontales")))
     print(f"planos: {len(planos)} ({', '.join(str(p['info']['inliers']) for p in planos)} inliers)", flush=True)
 
     camaras = []
