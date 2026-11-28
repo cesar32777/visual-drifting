@@ -7,16 +7,28 @@ Efecto visual que hace que una imagen fluya, respire y se derrita respetando su 
 ### El efecto
 
 **Visual drifting**:
-El efecto completo: la suma de melting, respiración, turbulencia y el respeto a la profundidad.
+El efecto completo: la suma de desplazamiento, respiración, turbulencia y el respeto a la profundidad. Su nombre y sus estilos son los de PsychonautWiki.
 _Avoid_: melting (para el efecto completo), derretido, filtro
 
+**Desplazamiento**:
+El movimiento de la imagen a lo largo del flujo; es el componente principal del visual drifting. El slider de la app todavía se llama «Melting».
+_Avoid_: melting (para este concepto), distorsión
+
 **Melting**:
-El desplazamiento de la imagen a lo largo del flujo; es el componente principal del visual drifting.
-_Avoid_: visual drifting, distorsión
+Estilo de visual drifting en el que la textura se escurre hacia abajo y se funde consigo misma.
+_Avoid_: goteo, derretido
+
+**Flowing**:
+Estilo de visual drifting en el que la textura corre en bucle, como un río, sobre todo en texturas finas como vetas o pelo.
+_Avoid_: corriente
+
+**Morphing**:
+Estilo de visual drifting en el que las formas cambian de tamaño y de figura sin un orden.
+_Avoid_: deformación
 
 **Respiración**:
-Hinchazón lenta y amplia de toda la imagen, distinta en lo cercano y en lo lejano.
-_Avoid_: pulso, latido
+Hinchazón lenta y amplia de toda la imagen, distinta en lo cercano y en lo lejano. Es el «breathing» de PsychonautWiki.
+_Avoid_: pulso, latido, inflar
 
 **Flujo**:
 La dirección en la que se mueve cada punto de la imagen en un instante.
@@ -31,7 +43,7 @@ La parte del flujo que corre a lo largo de los contornos de la imagen y de los c
 _Avoid_: contornos, bordes
 
 **Geometry**:
-Patrones de formas simétricas y colores tendidos sobre las superficies de la escena, que cambian de forma y de color con el tiempo. Es un efecto aparte del visual drifting y con intensidad 0 no existe. Es un efecto textural: va antes del drifting en la pila de efectos y el drifting lo deforma (decidido el 2026-11-23; hasta entonces se dibujaba encima de la imagen ya derretida). El nombre es el de PsychonautWiki.
+Patrones de formas simétricas y colores tendidos sobre las superficies de la escena, que cambian de forma y de color con el tiempo. Es un efecto aparte del visual drifting y con intensidad 0 no existe. Es un efecto textural: va antes del drifting en la pila de efectos y el drifting lo deforma (decidido el 2026-11-23; hasta entonces se dibujaba encima de la imagen ya derretida). El nombre es el de PsychonautWiki: tendido sobre las superficies es su nivel 5; sus niveles 3 y 4 son un velo plano delante de los ojos, que es lo que hace Geometry sin escorzo ni anclaje.
 _Avoid_: patrones, mandalas, fractales, filtro
 
 **Pulsación**:
@@ -65,6 +77,14 @@ _Avoid_: perspectiva (sola), deformación
 **Anclaje**:
 Que Geometry se quede pegado a la superficie cuando la cámara se mueve, en lugar de quedar fijo en la pantalla. Requiere tracking.
 _Avoid_: compensación de cámara (esa es para el flujo), tracking
+
+**Color shifting**:
+Variación del tono de los colores de la escena que va y vuelve con el tiempo, por manchas amplias. Es un efecto textural.
+_Avoid_: cambio de color, hue shift
+
+**Tracers**:
+Estelas que dejan detrás de sí los objetos que se mueven.
+_Avoid_: estelas, motion blur
 
 ### Pila de efectos
 

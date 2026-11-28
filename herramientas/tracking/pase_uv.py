@@ -8,6 +8,9 @@ Pasos:
      MIN_PUNTOS_PLANO puntos (o el plano nuevo tenga menos de MIN_INLIERS_PLANO inliers o sea casi una recta).
      Ejes (u, v) de cada plano: v = y de la cámara del cuadro 1 proyectada; con --ejes horizontales (default) se
      giran para que las líneas horizontales de la pared en el cuadro 1 (cornisa, hiladas) queden sobre u.
+     Con --piso se agrega un plano más al final: puntos detectados y seguidos después del solve solo en la parte
+     baja del cuadro, triangulados con las cámaras resueltas, y un RANSAC con la normal casi perpendicular a los
+     planos ya hallados y la cámara encima (calle: el piso tiene pocos bundles y el RANSAC libre no lo encuentra).
   4. Crea cada superficie en la escena: por defecto (--superficie malla) el plano subdividido y desplazado a lo
      largo de su normal según sus puntos 3D; con --superficie plano, el plano solo. Su material emite
      (x, y, índice) en coordenadas locales del plano, con el origen en una esquina para que sean positivas.
@@ -77,6 +80,14 @@ def args():
     ap.add_argument("--ejes", choices=["horizontales", "camara"], default="horizontales",
                     help="horizontales: gira (u, v) para que las líneas horizontales de la pared (cornisa, hiladas) queden en u, "
                          "medidas en el cuadro 1; si no hay un pico claro, queda como camara. camara: v = y de la cámara proyectada")
+    ap.add_argument("--piso", action="store_true",
+                    help="agrega un plano de piso al final (índice = el siguiente): después del solve detecta y sigue puntos "
+                         "solo en la parte baja del cuadro, los triangula con las cámaras ya resueltas (no entran al solve) "
+                         "y ajusta un plano bajo la cámara y casi perpendicular a los planos ya hallados")
+    ap.add_argument("--umbral-piso", type=float, default=0.02, help="--piso: umbral de detección en la parte baja")
+    ap.add_argument("--distancia-piso", type=int, default=30, help="--piso: distancia mínima entre puntos (px)")
+    ap.add_argument("--piso-desde", type=float, default=0.55,
+                    help="--piso: solo se guardan los puntos detectados debajo de esta fracción del alto (0 = arriba)")
     return ap.parse_args(argv)
 
 
@@ -143,6 +154,160 @@ def trackear(clip, sc, a, n):
         if nuevos and en_frame < len(nuevos):
             raise RuntimeError(f"la deteccion no quedo en el cuadro {frame}")
     return round(time.time() - t0, 1)
+
+
+def trackear_piso(clip, sc, a, n):
+    """--piso: en los mismos cuadros de detección que trackear, detecta con --umbral-piso, se queda con lo que cae
+    debajo de --piso-desde y lejos de pistas existentes, y lo sigue en los dos sentidos. Corre después del solve,
+    así que estas pistas no tienen bundle y no cambian la cámara. Devuelve sus nombres."""
+    tr = clip.tracking
+    sp = bpy.context.space_data
+    w, h = clip.size
+    cuadros = sorted(set(range(1, n + 1, a.detectar_cada)) | {n}) if a.detectar_cada > 0 else [1, n]
+    nombres = []
+    for frame in cuadros:
+        sc.frame_set(frame)
+        sp.clip_user.frame_current = frame
+        bpy.ops.clip.select_all(action="DESELECT")
+        previas = [m.co[:] for t in tr.tracks for m in [t.markers.find_frame(frame, exact=True)] if m is not None]
+        antes = set(t.name for t in tr.tracks)
+        bpy.ops.clip.detect_features(threshold=a.umbral_piso, min_distance=a.distancia_piso, margin=16)
+        nuevos = [t for t in tr.tracks if t.name not in antes]
+        pv = np.array(previas) * np.array([w, h]) if previas else np.zeros((0, 2))
+        fuera = []
+        for t in nuevos:
+            m = t.markers.find_frame(frame, exact=True)
+            p = np.array(m.co[:]) * np.array([w, h]) if m is not None else None
+            # co[1] va de abajo (0) a arriba (1)
+            if p is None or 1 - m.co[1] < a.piso_desde or (len(pv) and np.min(np.hypot(*(pv - p).T)) < a.distancia_piso / 2):
+                fuera.append(t)
+        bpy.ops.clip.select_all(action="DESELECT")
+        for t in fuera:
+            t.select = True
+        if fuera:
+            bpy.ops.clip.delete_track()
+        quedan = [t.name for t in tr.tracks if t.name not in antes]
+        for atras in (False, True):
+            if frame == (1 if atras else n):
+                continue
+            sc.frame_set(frame)
+            sp.clip_user.frame_current = frame
+            bpy.ops.clip.select_all(action="DESELECT")
+            for nm in quedan:
+                tr.tracks[nm].select = True
+            bpy.ops.clip.track_markers(backwards=atras, sequence=True)
+        nombres += quedan
+        print(f"piso: deteccion en {frame}: {len(nuevos)} detectados, {len(quedan)} quedan abajo", flush=True)
+    return nombres
+
+
+def triangular(sc, cam, clip, nombres, n, w, h, err_max=1.0, min_marcas=8, min_paralaje=2.0):
+    """Triangula pistas sin bundle con las cámaras de la escena (punto más cercano a todos los rayos). Se queda con
+    las de al menos `min_marcas` marcas, paralaje >= `min_paralaje` grados, delante de todas sus cámaras y con
+    reproyección mediana <= `err_max` px. Devuelve (puntos 3D, info)."""
+    tc = clip.tracking.camera
+    f = tc.focal_length_pixels
+    cx, cy = tc.principal_point_pixels
+    mats = {}
+    for k in range(1, n + 1):
+        sc.frame_set(k)
+        mats[k] = np.array(cam.matrix_world)
+    pts, motivos = [], dict(pocas_marcas=0, paralaje=0, detras=0, error=0)
+    errs = []
+    for nm in nombres:
+        t = clip.tracking.tracks[nm]
+        obs = [(m.frame, m.co[0] * w, m.co[1] * h) for m in t.markers if not m.mute and 1 <= m.frame <= n]
+        if len(obs) < min_marcas:
+            motivos["pocas_marcas"] += 1
+            continue
+        A, b, rayos = np.zeros((3, 3)), np.zeros(3), []
+        for fr, x, y in obs:
+            M = mats[fr]
+            r = M[:3, :3] @ np.array([(x - cx) / f, (y - cy) / f, -1.0])
+            r /= np.linalg.norm(r)
+            P = np.eye(3) - np.outer(r, r)
+            A += P
+            b += P @ M[:3, 3]
+            rayos.append(r)
+        X = np.linalg.solve(A, b)
+        rayos = np.array(rayos)
+        par = math.degrees(math.acos(np.clip(rayos @ rayos.T, -1, 1).min()))
+        if par < min_paralaje:
+            motivos["paralaje"] += 1
+            continue
+        e, detras = [], False
+        for fr, x, y in obs:
+            M = mats[fr]
+            q = M[:3, :3].T @ (X - M[:3, 3])
+            if q[2] >= 0:
+                detras = True
+                break
+            e.append(math.hypot(cx + f * q[0] / -q[2] - x, cy + f * q[1] / -q[2] - y))
+        if detras:
+            motivos["detras"] += 1
+            continue
+        if np.median(e) > err_max:
+            motivos["error"] += 1
+            continue
+        pts.append(X)
+        errs.append(float(np.median(e)))
+    info = dict(pistas=len(nombres), triangulados=len(pts), descartados=motivos,
+                error_mediano_px=round(float(np.median(errs)), 3) if errs else None)
+    return np.array(pts).reshape(-1, 3), info
+
+
+# --piso: el plano de piso se busca con la normal a menos de MAX_GRADOS_PISO_PARED de ser perpendicular a cada
+# plano ya hallado (las fachadas) y a menos de MAX_GRADOS_PISO_ARRIBA de la y de la cámara del cuadro 1, con la
+# cámara del lado de la normal (el piso queda debajo).
+MAX_GRADOS_PISO_PARED = 15
+MAX_GRADOS_PISO_ARRIBA = 50
+# Ancho mínimo del piso: más bajo que MIN_ANCHO_PLANO porque en una calle los puntos del piso forman una franja a lo
+# largo de ella, y la restricción contra las paredes ya fija el giro alrededor de la franja (calle: 0,12; el
+# refinado queda a 2° y 4,5° de perpendicular a las fachadas).
+MIN_ANCHO_PISO = 0.05
+
+
+def ajustar_piso(puntos, cam, planos, d, iters=3000, semilla=0):
+    """RANSAC de 3 puntos con la restricción de arriba; umbral = 1 % de d, como los otros planos.
+    Devuelve (centro, normal, info, máscara) o None."""
+    rng = np.random.default_rng(semilla)
+    o = np.array(cam.matrix_world.translation)
+    ycam = np.array(cam.matrix_world.to_3x3() @ Vector((0, 1, 0)))
+    paredes = [pl["n"] for pl in planos]
+    umbral = 0.01 * d
+    sin_pared, cos_arriba = math.sin(math.radians(MAX_GRADOS_PISO_PARED)), math.cos(math.radians(MAX_GRADOS_PISO_ARRIBA))
+    if len(puntos) < 3:
+        return None
+    mejor = None
+    for _ in range(iters):
+        p = puntos[rng.choice(len(puntos), 3, replace=False)]
+        nn = np.cross(p[1] - p[0], p[2] - p[0])
+        if np.linalg.norm(nn) < 1e-9:
+            continue
+        nn /= np.linalg.norm(nn)
+        if nn @ ycam < 0:
+            nn = -nn
+        if nn @ ycam < cos_arriba or any(abs(nn @ pn) > sin_pared for pn in paredes) or (o - p[0]) @ nn <= 0:
+            continue
+        inl = np.abs((puntos - p[0]) @ nn) < umbral
+        if mejor is None or inl.sum() > mejor.sum():
+            mejor = inl
+    if mejor is None or mejor.sum() < 3:
+        return None
+    q = puntos[mejor]
+    c = q.mean(0)
+    nrm = np.linalg.svd(q - c)[2][2]
+    if nrm @ (o - c) < 0:
+        nrm = -nrm
+    res = np.abs((q - c) @ nrm)
+    sv = np.linalg.svd(q - c, compute_uv=False)
+    info = dict(inliers=int(mejor.sum()), total=len(puntos), umbral=round(float(umbral), 5),
+                residuo_mediano_rel=round(float(np.median(res) / d), 5), distancia_mediana=round(float(d), 4),
+                ancho_rel=round(float(sv[1] / max(sv[0], 1e-12)), 4),
+                grados_con_y_camara=round(math.degrees(math.acos(min(1.0, abs(float(nrm @ ycam))))), 2),
+                grados_con_paredes=[round(90 - math.degrees(math.acos(min(1.0, abs(float(nrm @ pn))))), 2) for pn in paredes],
+                altura_camara=round(float((o - c) @ nrm), 4))
+    return c, nrm, info, mejor
 
 
 def resolver(clip, focal_px, refinar_focal=True, distorsion=False, keyframes=None):
@@ -527,6 +692,10 @@ def main():
                 fallar(a, info, f"solve 2 falló: {str(e).strip().splitlines()[0]}")
             print(f"solve 2 (tras limpiar): {info['solve_2']}", flush=True)
         info["s_solve"] = round(time.time() - t, 1)
+        if a.piso:
+            t = time.time()
+            pistas_piso = trackear_piso(clip, sc, a, n)
+            info["s_tracking_piso"] = round(time.time() - t, 1)
 
     cam = camara_escena(sc, clip, w, h)
     info["reproyeccion_escena"] = reproyeccion(sc, cam, clip, n, w, h)
@@ -539,6 +708,29 @@ def main():
     if not planos:
         fallar(a, info, "no se pudo ajustar ningún plano")
     d = planos[0]["info"]["distancia_mediana"]
+    if a.piso:
+        # candidatos: los puntos del piso triangulados más los bundles que no son inliers de ningún plano
+        pp, info["piso"] = triangular(sc, cam, clip, pistas_piso, n, w, h)
+        sc.frame_set(1)
+        print(f"piso: {info['piso']}", flush=True)
+        libres = ~np.any([pl["mask"] for pl in planos], axis=0)
+        cand = np.r_[np.flatnonzero(libres), len(pts) + np.arange(len(pp))]
+        pts = np.vstack([pts, pp])
+        for pl in planos:
+            pl["mask"] = np.r_[pl["mask"], np.zeros(len(pp), bool)]
+        r = ajustar_piso(pts[cand], cam, planos, d)
+        if r is None or r[2]["inliers"] < MIN_INLIERS_PLANO or r[2]["ancho_rel"] < MIN_ANCHO_PISO:
+            print(f"piso: no sale ({None if r is None else r[2]})", flush=True)
+            info["piso"]["plano"] = None if r is None else r[2]
+        else:
+            c, nrm, pi, m = r
+            pi["total"] = len(pts)
+            pi["de_pistas_piso"] = int((cand[m] >= len(pts) - len(pp)).sum())
+            mask = np.zeros(len(pts), bool)
+            mask[cand[m]] = True
+            planos.append(dict(c=c, n=nrm, info=pi, mask=mask))
+            info["piso"]["indice"] = len(planos) - 1
+            print(f"piso: plano {len(planos) - 1}: {pi}", flush=True)
     bordes = bordes_cuadro(a.clip) if a.ejes == "horizontales" else None
     tc = clip.tracking.camera
     for k, pl in enumerate(planos):
