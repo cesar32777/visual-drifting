@@ -76,6 +76,21 @@ DEFAULT_SETTINGS = {
     "geoHex": 0.0,
     "geoKal": 0.0,
     "geoPersp": 1.0,
+    # Melting y Flowing (ADR 0010): mlAmt = 0 y flAmt = 0 los apagan; todos arrancan en 0
+    "mlAmt": 0.0,
+    "mlStripes": 0.0,
+    "mlPeriod": 0.0,
+    "mlTravel": 0.0,
+    "mlHoriz": 0.0,
+    "mlDir": 0.0,
+    "mlNear": 0.0,
+    "mlDepthPh": 0.0,
+    "flAmt": 0.0,
+    "flScale": 0.0,
+    "flTwist": 0.0,
+    "flTwistSpeed": 0.0,
+    "flEpisode": 0.0,
+    "flCalm": 0.0,
 }
 
 

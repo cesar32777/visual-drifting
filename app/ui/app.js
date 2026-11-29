@@ -27,13 +27,29 @@ const QUALITY = {
 };
 
 const PARAMS = [
-  ['melt',     'Melting (flujo)',              0,    0.15, 0.001, 0.045],
+  ['melt',     'Desplazamiento',               0,    0.15, 0.001, 0.045],
   ['speed',    'Velocidad de flujo',           0.02, 0.80, 0.01,  0.22],
   ['breath',   'Respiración',                  0,    0.08, 0.001, 0.020],
   ['scale',    'Escala de turbulencia',        1,    14,   0.1,   4.5],
   ['shape',    'Seguir formas y contornos',    0,    2,    0.01,  1],
   ['depthAmt', 'Influencia de la profundidad', 0,    1,    0.01,  1],
   ['parallax', 'Paralaje 3D sintético',        0,    0.05, 0.001, 0.012],
+  // Melting (ADR 0010): mlAmt en 0 lo apaga. Entre paréntesis, el valor medido en Loka.
+  ['mlAmt',     'Intensidad (% del alto; Loka 0,6)',      0,  3,  0.01, 0],
+  ['mlStripes', 'Franjas a lo alto (Loka 4,5)',           0,  12, 0.1,  0],
+  ['mlPeriod',  'Ritmo: periodo en s (Loka 16)',          0,  40, 0.5,  0],
+  ['mlTravel',  'Viaje: % del alto por s, + sube (Loka 1,5)', -6, 6, 0.1, 0],
+  ['mlHoriz',   'Horizontal (Loka 0,25)',                 0,  1,  0.01, 0],
+  ['mlDir',     'Variación de dirección',                 0,  1,  0.01, 0],
+  ['mlNear',    'Peso por cercanía (Loka 0,3)',           0,  1,  0.01, 0],
+  ['mlDepthPh', 'Desfase por profundidad',                0,  1,  0.01, 0],
+  // Flowing (ADR 0010): flAmt en 0 lo apaga
+  ['flAmt',        'Intensidad (% del alto)',             0,  2,  0.01, 0],
+  ['flScale',      'Escala: octavas sobre el Melting',    0,  4,  0.1,  0],
+  ['flTwist',      'Giro (0 infla, 1 remolinos)',         0,  1,  0.01, 0],
+  ['flTwistSpeed', 'Velocidad de giro (vaivenes por s)',  0,  2,  0.01, 0],
+  ['flEpisode',    'Duración del episodio (s; Loka 4)',   0,  20, 0.1,  0],
+  ['flCalm',       'Calma entre episodios (s; Loka 6)',   0,  30, 0.1,  0],
   // Geometry: geoAmt en 0 lo apaga
   ['geoAmt',    'Geometry (intensidad)',       0,    1,    0.01,  0],
   ['geoScale',  'Tamaño del patrón',           1,    40,   0.1,   3.5],
@@ -64,6 +80,8 @@ const DEFAULT_SETTINGS = {
   geoColor: 0.7,
   geoDetail: 2,
   geoPulse: 0.3, geoFuse: 1, geoSurf: 1, geoHex: 0, geoKal: 0, geoPersp: 1,
+  mlAmt: 0, mlStripes: 0, mlPeriod: 0, mlTravel: 0, mlHoriz: 0, mlDir: 0, mlNear: 0, mlDepthPh: 0,
+  flAmt: 0, flScale: 0, flTwist: 0, flTwistSpeed: 0, flEpisode: 0, flCalm: 0,
 };
 
 const P = {};
@@ -601,14 +619,16 @@ function frameLoop(now) {
 function buildEffectSliders() {
   const container = $('sliders');
   container.innerHTML = '';
-  let geoHead = null;
+  const HEADS = { mlAmt: 'Melting', flAmt: 'Flowing', geoAmt: 'Geometry' };
+  let firstHead = null;
 
   for (const [key, label, min, max, step, value] of PARAMS) {
     P[key] = value;
-    if (key === 'geoAmt') {
-      geoHead = document.createElement('h2');
-      geoHead.textContent = 'Geometry';
-      container.appendChild(geoHead);
+    if (HEADS[key]) {
+      const head = document.createElement('h2');
+      head.textContent = HEADS[key];
+      container.appendChild(head);
+      if (!firstHead) firstHead = head;
     }
     const row = document.createElement('div');
     row.className = 'row';
@@ -646,7 +666,7 @@ function buildEffectSliders() {
   sliderInputs.photoDuration = durInput;
   sliderReadouts.photoDuration = durReadout;
   sliderRows.photoDuration = durRow;
-  container.insertBefore(durRow, geoHead);   // queda con los ajustes generales, antes de Geometry
+  container.insertBefore(durRow, firstHead);   // queda con los ajustes generales, antes de las capas
 }
 
 function collectCurrentSettings() {

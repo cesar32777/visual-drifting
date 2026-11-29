@@ -28,6 +28,22 @@ const int PASE_PLANOS = 8;
 uniform sampler2D u_pase;
 uniform float u_paseOn;
 uniform float u_paseD[PASE_PLANOS];
+// Melting (ADR 0010): ola de desplazamiento en coordenadas de pantalla. u_mlAmt = 0 lo apaga.
+uniform float u_mlAmt;       // intensidad: amplitud en % del alto
+uniform float u_mlStripes;   // franjas de signo alterno a lo alto (medias ondas)
+uniform float u_mlPeriod;    // ritmo: periodo de subir y bajar, en s (0 = sin vaivén)
+uniform float u_mlTravel;    // viaje: velocidad de las franjas en % del alto por s (+ = suben)
+uniform float u_mlHoriz;     // peso de la ola horizontal
+uniform float u_mlDir;       // variación de dirección por zonas y con el tiempo
+uniform float u_mlNear;      // peso por cercanía: lo lejano se mueve (1 - u_mlNear) veces lo cercano
+uniform float u_mlDepthPh;   // desfase por profundidad: 1 = media vuelta entre lo lejano y lo cercano
+// Flowing (ADR 0010): octava chica del mismo campo, por episodios. u_flAmt = 0 lo apaga.
+uniform float u_flAmt;       // intensidad: amplitud en % del alto
+uniform float u_flScale;     // escala: octavas por encima de las franjas del Melting
+uniform float u_flTwist;     // giro: 0 = infla y desinfla, 1 = remolinos
+uniform float u_flTwistSpeed;// velocidad de giro: vaivenes por s dentro del episodio (0 = uno por episodio)
+uniform float u_flEpisode;   // duración del episodio, s
+uniform float u_flCalm;      // calma entre episodios, s (0 = siempre activo)
 
 vec2 muv(vec2 u) { return 1.0 - abs(mod(u, 2.0) - 1.0); }
 
@@ -95,6 +111,95 @@ vec2 trace(vec2 s, vec2 v0, float h) {
   vec2 q = s + v0 * dt;
   for (int i = 1; i < u_sub; i++) q += flow(q, unused) * dt;
   return q - s;
+}
+
+// ---------- Melting y Flowing (ADR 0010) ----------
+const float ML_TAU = 6.2831853;
+// Frecuencia de las franjas del Melting (rad por alto). El Flowing la usa de base aunque el Melting
+// esté apagado; sin franjas toma las de Loka (4.5).
+float mlK() { return 3.1415927 * (u_mlStripes > 0.0 ? u_mlStripes : 4.5); }
+
+// Melting en el punto p (pantalla, alto = 1): desplazamiento de la capa más lejana (m0, D = 0) y de la
+// más cercana (m1, D = 1). La oclusión de main los reparte por la profundidad real, así en una silueta
+// cada lado toma su propio movimiento.
+// Vertical: dos ondas de franjas, una que sube y otra que baja, con el mismo periodo (ritmo). Su
+// reparto da el viaje neto; si el viaje pide más velocidad que la de fase, queda una sola onda que
+// viaja a esa velocidad. Horizontal: una onda estacionaria de franjas 2.5 veces más anchas.
+// La amplitud vale como la de una senoide (RMS = amplitud / √2).
+void meltField(vec2 p, float t, out vec2 m0, out vec2 m1) {
+  float k = 3.1415927 * u_mlStripes;
+  float w = u_mlPeriod > 0.0 ? ML_TAU / u_mlPeriod : 0.0;
+  float v = 0.01 * u_mlTravel;
+  float c = max(k > 0.0 ? w / k : 0.0, abs(v));         // velocidad de fase de las dos ondas
+  float r = c > 0.0 ? clamp(v / c, -1.0, 1.0) : 0.0;     // + = más energía en la que sube
+  float au = sqrt(0.5 + 0.5 * r), ad = sqrt(0.5 - 0.5 * r);
+  float wt = (k > 0.0 ? k * c : w) * t;
+  // Variación de dirección: el eje de las franjas se tuerce por zonas con un ruido lento, y el
+  // desplazamiento sigue a la normal de las franjas torcidas.
+  vec3 n = noised(p * 0.9 + vec2(17.3, 5.9), t * 0.05);
+  float bend = 0.25 * u_mlDir;
+  float y = p.y + bend * n.x;
+  vec2 N = normalize(vec2(0.0, 1.0) + bend * 0.9 * n.yz);
+  vec2 T = vec2(N.y, -N.x);
+  float x = p.x + bend * 0.5 * n.x;
+  float kx = k / 2.5, wx = 0.9 * w;
+  float ph = 3.1415927 * u_mlDepthPh;                     // desfase de la capa cercana
+  // y crece hacia abajo: sin(k·y + wt) sube
+  float vy0 = au * sin(k * y + wt) + ad * sin(k * y - wt + 1.1);
+  float vy1 = au * sin(k * y + wt + ph) + ad * sin(k * y - wt + 1.1 + ph);
+  float hx0 = 1.4142136 * sin(kx * x + 1.3) * cos(wx * t + 2.1);
+  float hx1 = 1.4142136 * sin(kx * x + 1.3 + ph) * cos(wx * t + 2.1 + ph);
+  float a1 = 0.01 * u_mlAmt, a0 = a1 * (1.0 - u_mlNear);
+  m0 = a0 * (vy0 * N + u_mlHoriz * hx0 * T);
+  m1 = a1 * (vy1 * N + u_mlHoriz * hx1 * T);
+}
+
+// Envolvente de los episodios del Flowing: crece, llega al máximo y se apaga; entre episodios, calma.
+// Cada episodio dura ±20 % al azar. Sin duración o sin calma queda siempre activo.
+float flEnvelope(float t) {
+  if (u_flEpisode <= 0.0 || u_flCalm <= 0.0) return 1.0;
+  float S = u_flEpisode + u_flCalm;
+  float i = floor(t / S), tau = t - i * S;
+  float E = min(u_flEpisode * (0.8 + 0.4 * hash(vec2(i, 7.0))), S);
+  float s = sin(3.1415927 * clamp(tau / E, 0.0, 1.0));
+  return tau < E ? s * s : 0.0;
+}
+
+// Flowing en q (UV): desplazamiento en altos de pantalla. Es el gradiente de un ruido una octava (o
+// más) por encima de las franjas: con giro 0 infla y desinfla (sin rotacional), con giro 1 es su
+// rotacional (remolinos, sin divergencia). Dentro de los planos del pase UV el ruido se lee en el
+// (u, v) del plano y el desplazamiento se lleva a pantalla; fuera, en pantalla. Respeta las siluetas:
+// se apaga donde la profundidad fina se aparta de su promedio local.
+vec2 flowingAt(vec2 q, float t) {
+  float env = flEnvelope(t);
+  if (env <= 0.0) return vec2(0.0);
+  vec2 A = vec2(u_aspect, 1.0);
+  float f = mlK() / 3.1415927 * exp2(u_flScale);          // celdas del ruido por alto
+  float tw = u_flTwist, nr = 1.0 / max(sqrt((1.0 - tw) * (1.0 - tw) + tw * tw), 1e-4);
+  float tf = t * 0.1;
+  vec2 g = noised(q * A * f + vec2(3.7, 8.1), tf).yz;
+  vec2 d = mix(g, vec2(g.y, -g.x), tw) * nr;
+  if (u_paseOn > 0.0) {
+    vec4 ps = textureLod(u_pase, muv(q), 0.0);
+    if (ps.z > 0.0) {
+      vec2 e = 2.0 * u_texel;
+      vec4 px = textureLod(u_pase, muv(q + vec2(e.x, 0.0)), 0.0);
+      vec4 py = textureLod(u_pase, muv(q + vec2(0.0, e.y)), 0.0);
+      // J = d(u, v)/d(pantalla); el desplazamiento del plano se lleva a pantalla con su inversa
+      mat2 J = mat2((px.xy - ps.xy) / (e.x * u_aspect), (py.xy - ps.xy) / e.y);
+      float det = determinant(J);
+      float wp = ps.z * step(abs(px.w - ps.w), 0.5) * step(abs(py.w - ps.w), 0.5) * step(1e-6, abs(det));
+      if (wp > 0.0) {
+        vec2 gp = noised(ps.xy * f + vec2(3.7, 8.1), tf).yz;
+        vec2 dp = inverse(J) * (mix(gp, vec2(gp.y, -gp.x), tw) * nr);
+        d = mix(d, dp, wp);
+      }
+    }
+  }
+  float rough = abs(depthAt(q, u_dfine) - depthAt(q, u_dfine + 3.0));
+  float inside = 1.0 - smoothstep(0.02, 0.07, rough);
+  float pulse = u_flTwistSpeed > 0.0 ? sin(ML_TAU * u_flTwistSpeed * t) : 1.0;
+  return 0.01 * u_flAmt * env * pulse * inside * d;
 }
 
 // ---------- Geometry ----------
@@ -340,6 +445,13 @@ void main() {
   vec2 sway  = vec2(sin(t * 0.37), 0.55 * sin(t * 0.29 + 1.3)) * u_parallax * k;  // vaivén de cámara
   vec2 d1 = (bNear * u_breath * mix(1.0, 1.3, k) + sway * 0.5) * F;
   vec2 d0 = (mix(bNear, bFar, k) * u_breath - sway * 0.5) * F;
+  //    Melting (ADR 0010): la ola se suma a las capas cercana y lejana; la oclusión la reparte.
+  if (u_mlAmt > 0.0) {
+    vec2 m0, m1;
+    meltField(p, t, m0, m1);
+    d0 += m0;
+    d1 += m1;
+  }
 
   // 2. Oclusión: se recorre de cerca a lejos y gana la primera capa cuya profundidad
   //    real coincide con la supuesta (lo cercano tapa a lo lejano).
@@ -356,6 +468,8 @@ void main() {
     prevLay = lay; prevGap = gap;
   }
   vec2 s = mix(uv0, uv1, hit);
+  //    Flowing (ADR 0010): la escala chica, en el punto ya movido por el Melting.
+  if (u_flAmt > 0.0) s += flowingAt(s, t) / A;
 
   // 3. Campo de flujo en el punto de origen
   float Ds;

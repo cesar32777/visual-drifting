@@ -11,16 +11,20 @@ El efecto completo: la suma de desplazamiento, respiración, turbulencia y el re
 _Avoid_: melting (para el efecto completo), derretido, filtro
 
 **Desplazamiento**:
-El movimiento de la imagen a lo largo del flujo; es el componente principal del visual drifting. El slider de la app todavía se llama «Melting».
+El movimiento de la imagen a lo largo del flujo; es el componente principal del visual drifting.
 _Avoid_: melting (para este concepto), distorsión
 
 **Melting**:
-Estilo de visual drifting en el que la textura se escurre hacia abajo y se funde consigo misma.
-_Avoid_: goteo, derretido
+Estilo de visual drifting en el que la escena ondula en olas grandes apiladas a lo alto del cuadro: unas franjas suben mientras sus vecinas bajan, y la imagen se estira y se comprime entre ellas. Es lento y se nota más en lo cercano.
+_Avoid_: goteo, derretido, drifting (para este estilo)
 
 **Flowing**:
-Estilo de visual drifting en el que la textura corre en bucle, como un río, sobre todo en texturas finas como vetas o pelo.
-_Avoid_: corriente
+Estilo de visual drifting de escala chica: dentro de las formas la textura se infla y se desinfla, o gira en remolinos. Llega por episodios.
+_Avoid_: corriente, melting (para este estilo)
+
+**Episodio**:
+Tramo en que el Flowing crece, llega a su máximo y se apaga. Entre dos episodios queda la calma.
+_Avoid_: pulso, ráfaga
 
 **Morphing**:
 Estilo de visual drifting en el que las formas cambian de tamaño y de figura sin un orden.
@@ -79,8 +83,8 @@ Que Geometry se quede pegado a la superficie cuando la cámara se mueve, en luga
 _Avoid_: compensación de cámara (esa es para el flujo), tracking
 
 **Color shifting**:
-Variación del tono de los colores de la escena que va y vuelve con el tiempo, por manchas amplias. Es un efecto textural.
-_Avoid_: cambio de color, hue shift
+Variación sutil del tono de todo el cuadro que va y vuelve con el tiempo, distinta en zonas grandes del cuadro. Es un efecto textural.
+_Avoid_: cambio de color, hue shift, manchas
 
 **Tracers**:
 Estelas que dejan detrás de sí los objetos que se mueven.
