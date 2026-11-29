@@ -26,6 +26,7 @@ from PIL import Image, ImageOps
 
 from app.config import CHECKPOINTS, DEFAULT_SETTINGS, QUALITY, SHADERS_DIR
 from app.library import load_meta, save_meta_atomic
+from app.pase_uv import Pase, carpeta_del_item
 
 _VS_SRC = """#version 330 core
 in vec2 a_pos;
@@ -272,6 +273,8 @@ def _render_video(
     settings: dict,
     out_path: Path,
     max_frames: int | None,
+    pase_info: tuple[Path, float] | None = None,
+    pase_out: dict | None = None,
 ) -> tuple[int, int, float, int]:
     src_w = int(meta["width"])
     src_h = int(meta["height"])
@@ -293,6 +296,33 @@ def _render_video(
     if max_frames is not None:
         expected_total = min(expected_total, max_frames) if expected_total > 0 else max_frames
     expected_total = max(1, expected_total)
+
+    # Pase UV (ADR 0009): Geometry lee el (u, v) de cada plano; sin pase, u_paseOn queda en 0.
+    pase = None
+    tex_pase = None
+    if pase_info is not None:
+        emit_progress("loading", 2.0, "Leyendo el pase UV...")
+        pase = Pase(pase_info[0], expected_total, out_h, pase_info[1])
+        if abs(pase.w / pase.h - out_w / out_h) > 1e-3:
+            raise ValueError(f"El pase UV ({pase.w}x{pase.h}) no tiene el aspecto del clip ({out_w}x{out_h}).")
+
+        def _profundidad(t: int) -> np.ndarray:
+            raw = _read_exr_norm(exr_files[min(t, len(exr_files) - 1)], dep_w, dep_h, d_min, d_span)
+            return np.frombuffer(raw, np.float32).reshape(dep_h, dep_w)
+
+        d_ref = pase.profundidades_ref(_profundidad, dep_w, dep_h, bool(settings["invert"]))
+        tex_pase = ctx.texture((pase.w, pase.h), 4, dtype="f4", alignment=1)
+        tex_pase.filter = (moderngl.NEAREST, moderngl.NEAREST)   # el índice de plano no se interpola
+        tex_pase.repeat_x = False
+        tex_pase.repeat_y = False
+        tex_pase.use(location=2)
+        _set_uniform(prog, "u_pase", 2)
+        _set_uniform(prog, "u_paseD", tuple(d_ref))
+        _set_uniform(prog, "u_paseOn", 1.0)
+        if pase_out is not None:
+            pase_out.update({"dir": str(pase_info[0]), "borde_px": pase_info[1], "planos": pase.params})
+    else:
+        _set_uniform(prog, "u_paseOn", 0.0)
 
     cmd_in = ["ffmpeg", "-v", "error", "-i", str(source_path)]
     if out_w != src_w or out_h != src_h:
@@ -346,6 +376,8 @@ def _render_video(
             tex_color.build_mipmaps()
             tex_depth.write(norm_depth)
             tex_depth.build_mipmaps()
+            if pase is not None:
+                tex_pase.write(np.ascontiguousarray(pase.textura(rendered)[0]).tobytes())
 
             _set_uniform(prog, "u_time", float(rendered) / fps)
             fbo.use()
@@ -589,6 +621,7 @@ def main() -> int:
         vbo = ctx.buffer(quad.tobytes())
         vao = ctx.simple_vertex_array(prog, vbo, "a_pos")
 
+        pase_used: dict = {}
         if kind == "video":
             out_w, out_h, fps, frames_rendered = _render_video(
                 ctx,
@@ -602,6 +635,8 @@ def main() -> int:
                 settings,
                 out_path,
                 args.max_frames,
+                carpeta_del_item(item_dir, meta),
+                pase_used,
             )
         else:
             out_w, out_h, fps, frames_rendered = _render_photo(
@@ -640,6 +675,8 @@ def main() -> int:
                 "settings": settings,
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             }
+            if pase_used:
+                render_entry["pase_uv"] = pase_used
             fresh_meta = load_meta(item_dir)
             renders_list = fresh_meta.setdefault("renders", [])
             renders_list[:] = [r for r in renders_list if r.get("file") != rel_file]
@@ -660,6 +697,7 @@ def main() -> int:
                     "frames": frames_rendered,
                     "elapsed_s": elapsed_s,
                     "render": render_entry,
+                    "pase_uv": pase_used or None,
                 },
             }
         )

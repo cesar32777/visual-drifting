@@ -20,6 +20,14 @@ uniform float u_geoAmt, u_geoScale, u_geoSpeed, u_geoColor, u_geoDetail, u_geoPu
 uniform float u_geoHex;      // 0 = celdas en espejo con anillos, 1 = tesela hexagonal de rosetas que respeta las juntas
 uniform float u_geoKal;      // 0 = apagado, 1 = cada celda hexagonal es un caleidoscopio de la propia imagen
 uniform float u_geoPersp;    // escorzo: 0 = bandas de frente a la pantalla, 1 = acostadas en la superficie 3D
+// Pase UV de Blender (ADR 0009): dentro de los planos Geometry se dibuja en el (u, v) del plano.
+// u_pase: RGBA float, xy = coordenada del plano en altos de pantalla, z = peso (cobertura con la rampa
+// del borde), w = índice de plano (-1 fuera). u_paseOn = 0 lo apaga (Geometry como sin pase).
+// u_paseD[k] = profundidad de referencia del plano k (tamaño, fase y tono del patrón, como D).
+const int PASE_PLANOS = 8;
+uniform sampler2D u_pase;
+uniform float u_paseOn;
+uniform float u_paseD[PASE_PLANOS];
 
 vec2 muv(vec2 u) { return 1.0 - abs(mod(u, 2.0) - 1.0); }
 
@@ -159,17 +167,24 @@ vec3 geoPos(vec2 uv, float d) {
 // Mosaico de celdas en espejo tendido sobre la escena. La profundidad hace dos cosas: achica
 // el dibujo en lo lejano y desfasa sus anillos, así el patrón se dobla con el relieve y se
 // corta en las siluetas en vez de quedar como un velo plano delante de la imagen.
-vec3 geometry(vec3 base, vec2 q) {
+// plano = true (ADR 0009): el patrón se dibuja en la coordenada del plano ps.xy del pase UV, con la
+// profundidad de referencia del plano, sin escorzo de profundidad (el (u, v) ya lleva la perspectiva)
+// y con la cobertura del pase como máscara de superficie. Se llama siempre con un literal, así cada
+// llamada compila solo su camino; con plano = false es Geometry sin pase.
+vec3 geometryEn(vec3 base, vec2 q, vec4 ps, const bool plano) {
   float t = u_time * u_geoSpeed, k = u_depthAmt;
-  float D = depthAt(q, u_dfine + 2.0);              // relieve suavizado: el dibujo no se rompe en el follaje
+  float D = plano ? u_paseD[clamp(int(ps.w + 0.5), 0, PASE_PLANOS - 1)]   // fija por plano: no cambia con cada cuadro
+                  : depthAt(q, u_dfine + 2.0);      // relieve suavizado: el dibujo no se rompe en el follaje
   float Z = mix(1.0, mix(1.9, 0.8, D), k);          // lo lejano lleva el patrón más pequeño
-  vec2 p0 = GEO_ROT * ((q - 0.5) * vec2(u_aspect, 1.0) * Z * u_geoScale);
+  vec2 p0 = GEO_ROT * ((plano ? ps.xy : (q - 0.5) * vec2(u_aspect, 1.0)) * Z * u_geoScale);
 
   float f = 0.0, hue = 0.0, crease = 0.0;
   if (u_geoHex < 1.0) {
     vec2 fh;
-    if (u_geoPersp <= 0.0) {
-      fh = geoBands(p0, t, D * k * 1.5, 0.0);               // de frente a la pantalla
+    if (plano || u_geoPersp <= 0.0) {
+      // de frente a la pantalla (o en el plano del pase). En el plano las celdas se achican en las
+      // paredes vistas de lado: con sus celdas por píxel geoBands apaga las capas finas (moaré).
+      fh = geoBands(p0, t, D * k * 1.5, plano ? length(fwidth(p0)) : 0.0);
     } else {
       // Escorzo: el punto se reconstruye en 3D desde la profundidad y las bandas se tienden sobre
       // el plano al que más se parece su superficie (proyección triplanar): suelo (xz), cara de
@@ -208,8 +223,8 @@ vec3 geometry(vec3 base, vec2 q) {
     // regulares. Cada capa de detalle es la malla anterior girada 30° y √3 veces más fina: sus
     // rosetas caen sobre centros y vértices de la anterior y el dibujo sigue siendo una sola tesela.
     mat2 M = u_geoScale * GEO_ROT;
-    vec2 pf = (q - 0.5) * vec2(u_aspect, 1.0);
-    float px = fwidth(v_uv.y);                              // alto de un píxel
+    vec2 pf = plano ? ps.xy : (q - 0.5) * vec2(u_aspect, 1.0);
+    float px = plano ? 0.7071068 * length(fwidth(ps.xy)) : fwidth(v_uv.y);   // alto de un píxel
     float fh = 0.0, hh = 0.0, amp = 1.0, tot = 0.0, pw = 0.0;
     for (int i = 0; i < 4; i++) {
       float cells = length(M[0]);
@@ -237,8 +252,13 @@ vec3 geometry(vec3 base, vec2 q) {
   // Superficie: el patrón solo se asienta donde la profundidad es lisa (suelo, troncos, muros).
   // En las siluetas y en el follaje suelto la profundidad fina se aparta de su promedio local,
   // y el fondo más lejano (cielo) queda fuera.
-  float rough = abs(depthAt(q, u_dfine) - depthAt(q, u_dfine + 3.0));
-  float surf = (1.0 - smoothstep(0.02, 0.07, rough)) * smoothstep(0.04, 0.30, D);
+  float surf;
+  if (plano) {
+    surf = ps.w >= 0.0 ? 1.0 : 0.0;                         // en el plano: la cobertura del pase
+  } else {
+    float rough = abs(depthAt(q, u_dfine) - depthAt(q, u_dfine + 3.0));
+    surf = (1.0 - smoothstep(0.02, 0.07, rough)) * smoothstep(0.04, 0.30, D);
+  }
   if (u_geoHex > 0.0) {
     // Juntas: la tesela se queda dentro de cada pieza de la textura. Una junta de ladrillo o una
     // grieta es una línea fina cuya luminancia se aparta de su promedio local; ahí no hay patrón.
@@ -277,18 +297,33 @@ vec3 geometry(vec3 base, vec2 q) {
   //    en juntas y a la pulsación.
   if (u_geoKal > 0.0) {
     mat2 M = u_geoScale * GEO_ROT;
-    vec2 P = M * ((q - 0.5) * vec2(u_aspect, 1.0));
+    vec2 P = M * (plano ? ps.xy : (q - 0.5) * vec2(u_aspect, 1.0));
     vec2 h = geoHexCell(P);
     float ang = atan(h.y, h.x) - t * 0.15, r = length(h);   // los ejes giran despacio
     ang = mod(ang, 1.0471976);                               // sector de 60°
     ang = min(ang, 1.0471976 - ang) + t * 0.15;              // espejo dentro del sector
-    vec2 qs = 0.5 + inverse(M) * (P - h + r * vec2(cos(ang), sin(ang))) / vec2(u_aspect, 1.0);
+    // en el plano, el desplazamiento dentro de la celda se lleva a pantalla como si el plano fuera de frente
+    vec2 qs = plano ? q + inverse(M) * (r * vec2(cos(ang), sin(ang)) - h) / vec2(u_aspect, 1.0)
+                    : 0.5 + inverse(M) * (P - h + r * vec2(cos(ang), sin(ang))) / vec2(u_aspect, 1.0);
     vec3 kal = textureGrad(u_tex, muv(qs), dFdx(v_uv), dFdy(v_uv)).rgb;
     vec3 ah = abs(vec3(h.x, dot(h, vec2(0.5, 0.8660254)), dot(h, vec2(-0.5, 0.8660254))));
     float edge = 1.0 - smoothstep(0.40, 0.50, max(ah.x, max(ah.y, ah.z)));   // 0.5 = borde de la celda
     res = mix(res, mix(base, kal, clamp(a, 0.0, 1.0) * edge), u_geoKal);
   }
   return res;
+}
+
+vec3 geometry(vec3 base, vec2 q) { return geometryEn(base, q, vec4(0.0, 0.0, 0.0, -1.0), false); }
+
+// ADR 0009: dentro de los planos el patrón sale del pase, leído en el punto ya desplazado por el
+// drifting; fuera, Geometry como sin pase. En el borde se mezclan por el peso del pase.
+vec3 geoConPase(vec3 base, vec2 q) {
+  vec3 g = geometry(base, q);
+  if (u_paseOn > 0.0) {
+    vec4 ps = textureLod(u_pase, muv(q), 0.0);
+    g = mix(g, geometryEn(base, q, ps, true), ps.z);
+  }
+  return g;
 }
 
 void main() {
@@ -341,8 +376,8 @@ void main() {
   //    coordenada de origen, antes de mezclarlas. El patrón queda en la textura y el drifting lo
   //    arrastra y lo deforma igual que a la foto.
   if (u_geoAmt > 0.0) {
-    colA = geometry(colA, s + oA);
-    colB = geometry(colB, s + oB);
+    colA = geoConPase(colA, s + oA);
+    colB = geoConPase(colB, s + oB);
   }
   float wA = 0.5 - 0.5 * cos(phA * 6.2831853);
   vec3 col = mix(colB, colA, wA);
