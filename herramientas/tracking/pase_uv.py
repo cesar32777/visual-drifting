@@ -67,6 +67,8 @@ def args():
     ap.add_argument("--factor-sigma", type=float, default=1.5, help="malla: sigma = factor × separación mediana")
     ap.add_argument("--factor-celda", type=float, default=0.25, help="malla: celda = factor × sigma (tope 400² celdas)")
     ap.add_argument("--solo-solve", action="store_true", help="no renderiza el pase")
+    ap.add_argument("--pistas", action="store_true",
+                    help="escribe pistas.json: puntos 3D del solve con sus marcas 2D por cuadro (ADR 0011)")
     ap.add_argument("--detectar-cada", type=int, default=0, metavar="K",
                     help="0 = detecta solo en el cuadro 1 y el último; K > 0 detecta también cada K cuadros y sigue en ambos sentidos")
     ap.add_argument("--keyframes", type=int, nargs=2, metavar=("A", "B"),
@@ -657,6 +659,23 @@ def fallar(a, info, msg):
     sys.exit(1)
 
 
+def exportar_pistas(clip, n, w, h, ruta):
+    """--pistas (ADR 0011): cada pista con bundle, su punto 3D (mundo de Blender) y sus marcas no silenciadas en
+    1..n, como [cuadro del video (0 = primero), x, y] en px con el origen arriba a la izquierda (borde del píxel,
+    igual que principal_px pasado a arriba). Las cámaras por cuadro ya están en camara.json."""
+    pistas = []
+    for t in clip.tracking.tracks:
+        if not t.has_bundle:
+            continue
+        marcas = [[m.frame - 1, round(m.co[0] * w, 3), round(h - m.co[1] * h, 3)]
+                  for m in t.markers if not m.mute and 1 <= m.frame <= n]
+        pistas.append(dict(nombre=t.name, xyz=[float(v) for v in t.bundle], error_px=round(t.average_error, 4),
+                           marcas=marcas))
+    with open(ruta, "w", encoding="utf-8") as fh:
+        json.dump(dict(tamano=[w, h], cuadros=n, pistas=pistas), fh, ensure_ascii=False)
+    return len(pistas)
+
+
 def main():
     a = args()
     os.makedirs(os.path.join(a.salida, "uv"), exist_ok=True)
@@ -700,6 +719,9 @@ def main():
     cam = camara_escena(sc, clip, w, h)
     info["reproyeccion_escena"] = reproyeccion(sc, cam, clip, n, w, h)
     print(f"reproyeccion con la camara de la escena: {info['reproyeccion_escena']}", flush=True)
+    if a.pistas:
+        info["pistas"] = exportar_pistas(clip, n, w, h, os.path.join(a.salida, "pistas.json"))
+        print(f"pistas.json: {info['pistas']} puntos", flush=True)
 
     pts = np.array([t.bundle for t in clip.tracking.tracks if t.has_bundle], np.float64)
     sc.frame_set(1)
