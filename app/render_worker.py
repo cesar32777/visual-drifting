@@ -176,6 +176,7 @@ def _build_writer_cmd(
     fps: float,
     out_path: Path,
     audio_source: Path | None,
+    calidad: str = "estandar",
 ) -> list[str]:
     cmd = [
         "ffmpeg",
@@ -195,7 +196,9 @@ def _build_writer_cmd(
     ]
     if audio_source is not None:
         cmd += ["-i", str(audio_source), "-map", "0:v:0", "-map", "1:a:0"]
-    cmd += ["-vf", "vflip", "-c:v", "libx264", "-crf", "17", "-preset", "medium", "-pix_fmt", "yuv420p"]
+    # "edicion" (T34): 4:4:4 conserva el croma del patrón saturado; 4:2:0 lo lava y bajar el crf casi no ayuda.
+    crf, pix_fmt = ("12", "yuv444p") if calidad == "edicion" else ("17", "yuv420p")
+    cmd += ["-vf", "vflip", "-c:v", "libx264", "-crf", crf, "-preset", "medium", "-pix_fmt", pix_fmt]
     if audio_source is not None:
         cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
     else:
@@ -303,6 +306,7 @@ def _render_video(
     pase_info: tuple[Path, float] | None = None,
     pase_out: dict | None = None,
     capa_formato: str | None = None,
+    calidad: str = "estandar",
 ) -> tuple[int, int, float, int]:
     src_w = int(meta["width"])
     src_h = int(meta["height"])
@@ -358,7 +362,7 @@ def _render_video(
     cmd_in += ["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
 
     audio_src = source_path if meta.get("has_audio") else None
-    cmd_out = _build_writer_cmd(out_w, out_h, fps, out_path, audio_src)
+    cmd_out = _build_writer_cmd(out_w, out_h, fps, out_path, audio_src, calidad)
 
     emit_progress("loading", 4.0, f"Iniciando render {out_w}×{out_h} a {fps} fps...")
     proc_in = subprocess.Popen(
@@ -386,7 +390,7 @@ def _render_video(
     if capa_formato is not None:
         fondo_path, capa_path = _capa_paths(out_path, capa_formato)
         fbo_capa = ctx.simple_framebuffer((out_w, out_h), components=4)
-        for cmd in (_build_writer_cmd(out_w, out_h, fps, fondo_path, audio_src),
+        for cmd in (_build_writer_cmd(out_w, out_h, fps, fondo_path, audio_src, calidad),
                     _build_capa_cmd(out_w, out_h, fps, capa_formato, capa_path)):
             p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
@@ -505,6 +509,7 @@ def _render_photo(
     settings: dict,
     out_path: Path,
     max_frames: int | None,
+    calidad: str = "estandar",
 ) -> tuple[int, int, float, int]:
     emit_progress("loading", 4.0, "Cargando foto y mapa de profundidad EXR...")
     with Image.open(source_path) as im:
@@ -550,7 +555,7 @@ def _render_photo(
     tex_color.use(location=0)
     tex_depth.use(location=1)
 
-    cmd_out = _build_writer_cmd(out_w, out_h, fps, out_path, audio_source=None)
+    cmd_out = _build_writer_cmd(out_w, out_h, fps, out_path, audio_source=None, calidad=calidad)
     proc_out = subprocess.Popen(
         cmd_out,
         stdin=subprocess.PIPE,
@@ -634,6 +639,14 @@ def _parse_args() -> argparse.Namespace:
         help="Además del MP4 horneado: <stem>_sin_geometry.mp4 y la capa de Geometry con alfa "
              "(<stem>_geometry/capa_NNNNN.png o <stem>_geometry.mov ProRes 4444). Solo video. ADR 0003.",
     )
+    parser.add_argument(
+        "--calidad",
+        choices=("estandar", "edicion"),
+        default="estandar",
+        help="estandar: H.264 4:2:0 crf 17, abre en cualquier reproductor. edicion: H.264 4:4:4 crf 12, conserva "
+             "el color del patrón para editar (no todos los reproductores lo abren). Aplica también al fondo de "
+             "--capa-geometry. ADR 0003.",
+    )
     return parser.parse_args()
 
 
@@ -713,6 +726,7 @@ def main() -> int:
                 carpeta_del_item(item_dir, meta),
                 pase_used,
                 args.capa_geometry,
+                args.calidad,
             )
         else:
             out_w, out_h, fps, frames_rendered = _render_photo(
@@ -726,6 +740,7 @@ def main() -> int:
                 settings,
                 out_path,
                 args.max_frames,
+                args.calidad,
             )
 
         elapsed_s = round(time.perf_counter() - t0, 2)
@@ -766,6 +781,8 @@ def main() -> int:
                 render_entry["pase_uv"] = pase_used
             if capa_info:
                 render_entry["capa_geometry"] = capa_info
+            if args.calidad != "estandar":
+                render_entry["calidad"] = args.calidad
             fresh_meta = load_meta(item_dir)
             renders_list = fresh_meta.setdefault("renders", [])
             renders_list[:] = [r for r in renders_list if r.get("file") != rel_file]
