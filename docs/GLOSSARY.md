@@ -7,7 +7,7 @@ Efecto visual que hace que una imagen fluya, respire y se derrita respetando su 
 ### El efecto
 
 **Visual drifting**:
-El efecto completo: la suma de desplazamiento, respiración, turbulencia y el respeto a la profundidad. Su nombre y sus estilos son los de PsychonautWiki.
+El efecto completo: la suma de sus estilos (Melting y Flowing) y el respeto a la profundidad. Su nombre y sus estilos son los de PsychonautWiki.
 _Avoid_: melting (para el efecto completo), derretido, filtro
 
 **Desplazamiento**:

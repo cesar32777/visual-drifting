@@ -55,13 +55,15 @@ QUALITY = {
 }
 
 DEFAULT_SETTINGS = {
-    "melt": 0.045,
-    "speed": 0.22,
-    "breath": 0.02,
-    "scale": 4.5,
-    "shape": 1.0,
+    # Drifting anterior (ADR 0010): fuera de la interfaz y apagado. melt = 0 anula el flujo; breath = 0 y
+    # parallax = 0, la respiración y el vaivén. depthAmt sigue en 1 porque Geometry también lo lee.
+    "melt": 0.0,
+    "speed": 0.0,
+    "breath": 0.0,
+    "scale": 0.0,
+    "shape": 0.0,
     "depthAmt": 1.0,
-    "parallax": 0.012,
+    "parallax": 0.0,
     "invert": False,
     "photoDuration": 15.0,
     # Geometry (geoAmt = 0 lo apaga)
@@ -91,7 +93,27 @@ DEFAULT_SETTINGS = {
     "flTwistSpeed": 0.0,
     "flEpisode": 0.0,
     "flCalm": 0.0,
+    # Panel de efectos (ADR 0010): ojo (On) y tarjeta en el panel (Card) de cada efecto
+    "geoOn": True,
+    "geoCard": False,
+    "mlOn": True,
+    "mlCard": False,
+    "flOn": True,
+    "flCard": False,
 }
+
+# Ojo de cada tarjeta -> intensidad de su efecto. Con el ojo cerrado el efecto no se dibuja, pero sus
+# valores se guardan en meta.json.
+EFFECT_SWITCHES = {"geoOn": "geoAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
+
+
+def effective_settings(settings: dict) -> dict:
+    """Return a copy of the settings with the intensity at 0 for every effect whose eye is closed."""
+    out = dict(settings)
+    for on_key, amt_key in EFFECT_SWITCHES.items():
+        if out.get(on_key, True) is False:
+            out[amt_key] = 0.0
+    return out
 
 
 def available_models() -> list[str]:

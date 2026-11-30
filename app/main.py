@@ -18,6 +18,7 @@ from app.config import (
     VENV_PYTHON,
     VIDEOS_DIR,
     available_models,
+    effective_settings,
 )
 from app.server import LocalMediaServer
 
@@ -198,7 +199,8 @@ class Api:
             return {"ok": False, "error": f"Modelo no disponible: {model}"}
 
         saved_meta = library.save_settings(item_id, settings_dict or {})
-        effective_settings = saved_meta.get("settings", settings_dict or {})
+        # El ojo de cada tarjeta se aplica aquí: meta.json guarda la intensidad y el worker recibe 0.
+        render_settings = effective_settings(saved_meta.get("settings", settings_dict or {}))
 
         cmd = [
             str(VENV_PYTHON),
@@ -210,7 +212,7 @@ class Api:
             "--model",
             str(model),
             "--settings-json",
-            json.dumps(effective_settings, ensure_ascii=False),
+            json.dumps(render_settings, ensure_ascii=False),
         ]
         return self._start_worker(kind="render", item_id=item_id, model=model, cmd=cmd)
 

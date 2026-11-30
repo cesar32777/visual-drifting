@@ -17,7 +17,13 @@ César quiere los efectos de las referencias de Loka Vision en la app de video. 
 
 ## Consequences
 
-- **Capas nuevas:** el Melting y el Flowing son capas nuevas del visual drifting. El slider viejo «Melting (flujo)» pasa a llamarse «Desplazamiento». La turbulencia actual no se toca; después de ver el MP4 se decide si el Flowing la reemplaza.
+- **Capas nuevas:** el Melting y el Flowing son capas nuevas del visual drifting. César vio el resultado y considera redundante el drifting anterior (desplazamiento, velocidad de flujo, respiración, turbulencia, seguir formas, influencia de la profundidad y paralaje 3D sintético). Por eso sale de la interfaz y sus valores por defecto quedan en 0. Su código se borra del shader en un commit aparte, cuando se confirme con el uso que no hace falta (2026-11-29).
+- **Interfaz:** un panel de efectos en tarjetas.
+  - Se agregan con «+ Agregar efecto». Cada tarjeta se pliega y se despliega, y tiene un ojo para apagarla y una × para quitarla.
+  - Las tarjetas se acomodan solas según el orden de la pila ([0005](0005-pila-de-efectos.md)). No se arrastran, porque el orden fijo es lo que permite una sola pasada del shader.
+  - Cada tarjeta muestra de 1 a 3 sliders principales; el resto va en «Avanzado». Hay presets, como «Loka resurrection».
+  - Cada slider tiene un tooltip que dice qué hace.
+  - La línea de tiempo con keyframes queda para después.
 - **Identidad:** todos los sliders nuevos arrancan en 0. Con todos en 0, el cuadro sale idéntico byte a byte al de antes.
 - **Melting**, en coordenadas de pantalla. Sliders (con el valor medido en Loka entre paréntesis):
   - Intensidad (≈ 0,6 % del alto, unos 6–7 px a 1080p);

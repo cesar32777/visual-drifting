@@ -26,68 +26,98 @@ const QUALITY = {
   max: [24, 5],
 };
 
+// Parámetros de los efectos: [clave, etiqueta, min, max, paso, por defecto, tooltip].
+// La clave es la de meta.json y la del uniform (u_<clave>): no se renombra.
 const PARAMS = [
-  ['melt',     'Desplazamiento',               0,    0.15, 0.001, 0.045],
-  ['speed',    'Velocidad de flujo',           0.02, 0.80, 0.01,  0.22],
-  ['breath',   'Respiración',                  0,    0.08, 0.001, 0.020],
-  ['scale',    'Escala de turbulencia',        1,    14,   0.1,   4.5],
-  ['shape',    'Seguir formas y contornos',    0,    2,    0.01,  1],
-  ['depthAmt', 'Influencia de la profundidad', 0,    1,    0.01,  1],
-  ['parallax', 'Paralaje 3D sintético',        0,    0.05, 0.001, 0.012],
-  // Melting (ADR 0010): mlAmt en 0 lo apaga. Entre paréntesis, el valor medido en Loka.
-  ['mlAmt',     'Intensidad (% del alto; Loka 0,6)',      0,  3,  0.01, 0],
-  ['mlStripes', 'Franjas a lo alto (Loka 4,5)',           0,  12, 0.1,  0],
-  ['mlPeriod',  'Ritmo: periodo en s (Loka 16)',          0,  40, 0.5,  0],
-  ['mlTravel',  'Viaje: % del alto por s, + sube (Loka 1,5)', -6, 6, 0.1, 0],
-  ['mlHoriz',   'Horizontal (Loka 0,25)',                 0,  1,  0.01, 0],
-  ['mlDir',     'Variación de dirección',                 0,  1,  0.01, 0],
-  ['mlNear',    'Peso por cercanía (Loka 0,3)',           0,  1,  0.01, 0],
-  ['mlDepthPh', 'Desfase por profundidad',                0,  1,  0.01, 0],
+  // Melting (ADR 0010): mlAmt en 0 lo apaga
+  ['mlAmt',     'Intensidad', 0,  3,  0.01, 0, 'Amplitud de la ola, en % del alto del cuadro. Loka: 1,2.'],
+  ['mlStripes', 'Franjas',    0,  12, 0.1,  0, 'Cuántas franjas de signo alterno caben a lo alto. Loka: 4,5.'],
+  ['mlPeriod',  'Ritmo',      0,  40, 0.5,  0, 'Segundos que tarda la ola en subir y bajar; 0 = sin vaivén. Loka: 16.'],
+  ['mlTravel',  'Viaje',      -6, 6,  0.1,  0, 'Velocidad de las franjas en % del alto por s: + suben, − bajan. Loka: −1,5 (bajan).'],
+  ['mlHoriz',   'Horizontal', 0,  1,  0.01, 0, 'Peso de la ola horizontal frente a la vertical. Loka: 0,25.'],
+  ['mlDir',     'Dirección',  0,  1,  0.01, 0, 'Cuánto se desvía la dirección de la ola con el tiempo y por zonas. Loka: 0,3 (no medido).'],
+  ['mlNear',    'Cercanía',   0,  1,  0.01, 0, 'Cuánto menos se mueve lo lejano que lo cercano. Loka: 0,45.'],
+  ['mlDepthPh', 'Desfase',    0,  1,  0.01, 0, 'Desfasa la ola según la profundidad; 0 = todo en fase. Loka: 0 (no confirmado).'],
   // Flowing (ADR 0010): flAmt en 0 lo apaga
-  ['flAmt',        'Intensidad (% del alto)',             0,  2,  0.01, 0],
-  ['flScale',      'Escala: octavas sobre el Melting',    0,  4,  0.1,  0],
-  ['flTwist',      'Giro (0 infla, 1 remolinos)',         0,  1,  0.01, 0],
-  ['flTwistSpeed', 'Velocidad de giro (vaivenes por s)',  0,  2,  0.01, 0],
-  ['flEpisode',    'Duración del episodio (s; Loka 4)',   0,  20, 0.1,  0],
-  ['flCalm',       'Calma entre episodios (s; Loka 6)',   0,  30, 0.1,  0],
+  ['flAmt',        'Intensidad',        0, 2,  0.01, 0, 'Cuánto inflan y desinflan las formas, en % del alto. Loka: 0,25 (no medido).'],
+  ['flScale',      'Escala',            0, 4,  0.1,  0, 'Octavas por encima de las franjas del Melting: más alto = celdas más chicas. Loka: 0.'],
+  ['flTwist',      'Giro',              0, 1,  0.01, 0, '0 = comprime y expande; 1 = remolinos. Loka: 0.'],
+  ['flTwistSpeed', 'Velocidad de giro', 0, 2,  0.01, 0, 'Vaivenes por segundo dentro de cada episodio. Loka: 0,25.'],
+  ['flEpisode',    'Episodio',          0, 20, 0.1,  0, 'Duración de cada episodio en s, con ±20 % de azar. Loka: 4.'],
+  ['flCalm',       'Calma',             0, 30, 0.1,  0, 'Segundos de calma entre episodios; 0 = siempre activo. Loka: 6.'],
   // Geometry: geoAmt en 0 lo apaga
-  ['geoAmt',    'Geometry (intensidad)',       0,    1,    0.01,  0],
-  ['geoScale',  'Tamaño del patrón',           1,    40,   0.1,   3.5],
-  ['geoSpeed',  'Velocidad de cambio',         0,    2,    0.01,  0.5],
-  ['geoColor',  'Variedad de color',           0,    2,    0.01,  0.7],
-  ['geoDetail', 'Detalle del patrón',          1,    4,    0.1,   2],
-  ['geoPulse',  'Pulsación',                   0,    1,    0.01,  0.3],
-  ['geoFuse',   'Fusión con la superficie',    0,    1,    0.01,  1],
-  ['geoSurf',   'Solo en superficies',         0,    1,    0.01,  1],
-  ['geoPersp',  'Escorzo',                     0,    1,    0.01,  1],
-  ['geoHex',    'Tesela hexagonal',            0,    1,    0.01,  0],
-  ['geoKal',    'Caleidoscopio de la textura', 0,    1,    0.01,  0],
+  ['geoAmt',    'Intensidad',          0, 1,  0.01, 0,   'Cuánto se ve el patrón sobre la imagen.'],
+  ['geoScale',  'Densidad',            1, 40, 0.1,  3.5, 'Cuántas celdas caben: más alto = patrón más chico.'],
+  ['geoSpeed',  'Velocidad',           0, 2,  0.01, 0.5, 'Qué tan rápido cambia el patrón de forma y de color.'],
+  ['geoColor',  'Variedad de color',   0, 2,  0.01, 0.7, 'Cuántos tonos distintos usa el patrón.'],
+  ['geoDetail', 'Detalle',             1, 4,  0.1,  2,   'Capas de detalle fino dentro de cada celda.'],
+  ['geoPulse',  'Pulsación',           0, 1,  0.01, 0.3, 'Onda de brillo que recorre el patrón de lo cercano a lo lejano.'],
+  ['geoFuse',   'Fusión',              0, 1,  0.01, 1,   'Cuánto toma el patrón los colores y el relieve de la textura.'],
+  ['geoSurf',   'Solo en superficies', 0, 1,  0.01, 1,   'Lo limita a superficies lisas y cercanas; quita siluetas, follaje y fondo.'],
+  ['geoPersp',  'Escorzo',             0, 1,  0.01, 1,   'Acuesta el patrón en la perspectiva de cada superficie.'],
+  ['geoHex',    'Tesela hexagonal',    0, 1,  0.01, 0,   'Cambia el mosaico de celdas en espejo por uno hexagonal.'],
+  ['geoKal',    'Caleidoscopio',       0, 1,  0.01, 0,   'Refleja la textura de la imagen dentro de cada celda.'],
 ];
+const PARAM_BY_KEY = Object.fromEntries(PARAMS.map((p) => [p[0], p]));
+
+// Drifting anterior (ADR 0010): sale de la interfaz y se manda siempre con el valor que lo apaga.
+// melt = 0 anula el flujo (speed, scale y shape ya no hacen nada); breath = 0 y parallax = 0 anulan la
+// respiración y el vaivén. depthAmt queda en 1 porque Geometry también lo lee (achica el patrón en lo
+// lejano y lo desfasa con el relieve): con 0, Geometry cambiaría.
+const LEGACY_OFF = { melt: 0, speed: 0, breath: 0, scale: 0, shape: 0, depthAmt: 1, parallax: 0 };
+
+// Efectos del panel, en el orden de la pila (ADR 0005): texturales, drifting, lente. Las tarjetas salen
+// en este orden y no se arrastran. on = ojo abierto; card = tarjeta en el panel. Cada preset fija todos
+// los parámetros de su efecto.
+const GEO_BASE = { geoAmt: 1, geoScale: 5, geoSpeed: 0.2, geoColor: 0.7, geoDetail: 2, geoPulse: 0,
+  geoFuse: 0.5, geoSurf: 1, geoPersp: 1, geoHex: 0, geoKal: 0 };
+const EFFECTS = [
+  {
+    id: 'geo', name: 'Geometry', block: 'Textural', amp: 'geoAmt', on: 'geoOn', card: 'geoCard',
+    main: ['geoAmt', 'geoScale', 'geoSpeed'],
+    adv: ['geoColor', 'geoDetail', 'geoPulse', 'geoFuse', 'geoSurf', 'geoPersp', 'geoHex', 'geoKal'],
+    presets: [
+      ['Mosaico', GEO_BASE],
+      ['Hexagonal', { ...GEO_BASE, geoHex: 0.6, geoKal: 0.5 }],
+    ],
+  },
+  {
+    id: 'ml', name: 'Melting', block: 'Drifting', amp: 'mlAmt', on: 'mlOn', card: 'mlCard',
+    main: ['mlAmt', 'mlStripes', 'mlPeriod'],
+    adv: ['mlTravel', 'mlHoriz', 'mlDir', 'mlNear', 'mlDepthPh'],
+    presets: [
+      // Calibrados en D:/drifting-video/pruebas/2026-11-29-melting-flowing/LEEME.md; el Viaje en −1,5
+      // porque las franjas de Loka bajan (nota del Viaje en el ADR 0010).
+      ['Loka resurrection', { mlAmt: 1.2, mlStripes: 4.5, mlPeriod: 16, mlTravel: -1.5, mlHoriz: 0.25,
+        mlDir: 0.3, mlNear: 0.45, mlDepthPh: 0 }],
+    ],
+  },
+  {
+    id: 'fl', name: 'Flowing', block: 'Drifting', amp: 'flAmt', on: 'flOn', card: 'flCard',
+    main: ['flAmt', 'flTwist', 'flScale'],
+    adv: ['flTwistSpeed', 'flEpisode', 'flCalm'],
+    presets: [
+      ['Loka resurrection', { flAmt: 0.25, flScale: 0, flTwist: 0, flTwistSpeed: 0.25, flEpisode: 4, flCalm: 6 }],
+    ],
+  },
+];
+// Intensidad -> clave de su ojo: con el ojo cerrado la intensidad va en 0 al shader, sin perder el valor.
+const AMP_GATE = Object.fromEntries(EFFECTS.map((fx) => [fx.amp, fx.on]));
 
 const DEFAULT_SETTINGS = {
-  melt: 0.045,
-  speed: 0.22,
-  breath: 0.020,
-  scale: 4.5,
-  shape: 1,
-  depthAmt: 1,
-  parallax: 0.012,
+  ...LEGACY_OFF,
   invert: false,
   photoDuration: 15,
-  geoAmt: 0,
-  geoScale: 3.5,
-  geoSpeed: 0.5,
-  geoColor: 0.7,
-  geoDetail: 2,
-  geoPulse: 0.3, geoFuse: 1, geoSurf: 1, geoHex: 0, geoKal: 0, geoPersp: 1,
-  mlAmt: 0, mlStripes: 0, mlPeriod: 0, mlTravel: 0, mlHoriz: 0, mlDir: 0, mlNear: 0, mlDepthPh: 0,
-  flAmt: 0, flScale: 0, flTwist: 0, flTwistSpeed: 0, flEpisode: 0, flCalm: 0,
+  ...Object.fromEntries(PARAMS.map((p) => [p[0], p[5]])),
+  ...Object.fromEntries(EFFECTS.flatMap((fx) => [[fx.on, true], [fx.card, false]])),
 };
 
 const P = {};
+const FX = {};             // ojo y tarjeta de cada efecto: FX.mlOn, FX.mlCard...
 const sliderInputs = {};
 const sliderReadouts = {};
 const sliderRows = {};
+const fxCards = {};        // id del efecto -> { el, presetSel }
 
 let prog = null;
 let U = {};
@@ -458,7 +488,8 @@ function draw(seconds) {
 
   for (const key in P) {
     if (U[`u_${key}`] !== undefined && U[`u_${key}`] !== null) {
-      gl.uniform1f(U[`u_${key}`], P[key]);
+      const gate = AMP_GATE[key];
+      gl.uniform1f(U[`u_${key}`], gate && !FX[gate] ? 0 : P[key]);
     }
   }
   const isVideo = currentItem && currentItem.kind === 'video';
@@ -616,38 +647,194 @@ function frameLoop(now) {
 }
 
 // ---------------------------------------------------------------- Sliders & settings
-function buildEffectSliders() {
-  const container = $('sliders');
-  container.innerHTML = '';
-  const HEADS = { mlAmt: 'Melting', flAmt: 'Flowing', geoAmt: 'Geometry' };
-  let firstHead = null;
+const ICON_EYE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const ICON_EYE_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/></svg>';
 
-  for (const [key, label, min, max, step, value] of PARAMS) {
-    P[key] = value;
-    if (HEADS[key]) {
-      const head = document.createElement('h2');
-      head.textContent = HEADS[key];
-      container.appendChild(head);
-      if (!firstHead) firstHead = head;
-    }
-    const row = document.createElement('div');
-    row.className = 'row';
-    row.innerHTML = `<label for="s_${key}"><span>${label}</span><span>${value}</span></label>
-      <input type="range" id="s_${key}" min="${min}" max="${max}" step="${step}" value="${value}" />`;
-    const input = row.querySelector('input');
-    const readout = row.querySelector('label span:last-child');
-    input.addEventListener('input', (e) => {
-      const val = parseFloat(e.target.value);
-      P[key] = val;
-      readout.textContent = e.target.value;
-      scheduleSettingsSave();
-    });
-    sliderInputs[key] = input;
-    sliderReadouts[key] = readout;
-    sliderRows[key] = row;
-    container.appendChild(row);
+function setSliderValue(key, val) {
+  P[key] = val;
+  if (sliderInputs[key]) {
+    sliderInputs[key].value = String(val);
+    sliderReadouts[key].textContent = String(val);
   }
+}
 
+function buildSliderRow(key) {
+  const [, label, min, max, step, value, tip] = PARAM_BY_KEY[key];
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = `<label for="s_${key}" data-tip="${escapeHtml(tip)}"><span>${label}</span><span class="val">${value}</span></label>
+    <input type="range" id="s_${key}" min="${min}" max="${max}" step="${step}" value="${value}" />`;
+  const input = row.querySelector('input');
+  input.setAttribute('aria-description', tip);
+  const readout = row.querySelector('.val');
+  input.addEventListener('input', (e) => {
+    P[key] = parseFloat(e.target.value);
+    readout.textContent = e.target.value;
+    syncPresetSelect(EFFECTS.find((fx) => fx.main.includes(key) || fx.adv.includes(key)));
+    scheduleSettingsSave();
+  });
+  sliderInputs[key] = input;
+  sliderReadouts[key] = readout;
+  sliderRows[key] = row;
+  return row;
+}
+
+// Una tarjeta se ve si está en el panel, o si su efecto se dibuja: un efecto activo nunca queda escondido.
+function fxVisible(fx) {
+  return Boolean(FX[fx.card]) || (Boolean(FX[fx.on]) && P[fx.amp] > 0);
+}
+
+function syncPresetSelect(fx) {
+  if (!fx || !fxCards[fx.id]) return;
+  const hit = fx.presets.findIndex(([, vals]) => Object.keys(vals).every((k) => P[k] === vals[k]));
+  fxCards[fx.id].presetSel.value = hit >= 0 ? String(hit) : '';
+}
+
+function applyPreset(fx, idx) {
+  const preset = fx.presets[idx];
+  if (!preset) return;
+  for (const [k, v] of Object.entries(preset[1])) setSliderValue(k, v);
+  syncPresetSelect(fx);
+}
+
+function buildEffectCard(fx) {
+  const card = document.createElement('div');
+  card.className = 'fx-card hidden';
+  card.dataset.fx = fx.id;
+  const bodyId = `fxBody_${fx.id}`;
+  card.innerHTML = `
+    <div class="fx-head">
+      <button type="button" class="fx-toggle" aria-expanded="true" aria-controls="${bodyId}">
+        <span class="fx-chev" aria-hidden="true"></span><span class="fx-name">${fx.name}</span><span class="fx-block">${fx.block}</span>
+      </button>
+      <button type="button" class="fx-icon fx-eye"></button>
+      <button type="button" class="fx-icon fx-remove" title="Quitar ${fx.name}" aria-label="Quitar ${fx.name}">×</button>
+    </div>
+    <div class="fx-body" id="${bodyId}">
+      <select class="fx-preset" name="preset_${fx.id}" aria-label="Preset de ${fx.name}">
+        <option value="">Preset…</option>
+        ${fx.presets.map(([name], i) => `<option value="${i}">${escapeHtml(name)}</option>`).join('')}
+      </select>
+      <div class="fx-main"></div>
+      <details class="fx-adv"><summary>Avanzado</summary><div class="fx-adv-body"></div></details>
+    </div>`;
+  const main = card.querySelector('.fx-main');
+  for (const key of fx.main) main.appendChild(buildSliderRow(key));
+  const adv = card.querySelector('.fx-adv-body');
+  for (const key of fx.adv) adv.appendChild(buildSliderRow(key));
+
+  const toggle = card.querySelector('.fx-toggle');
+  toggle.addEventListener('click', () => {
+    const collapsed = card.classList.toggle('collapsed');
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+  });
+  card.querySelector('.fx-eye').addEventListener('click', () => {
+    FX[fx.on] = !FX[fx.on];
+    renderEffectPanel();
+    scheduleSettingsSave();
+  });
+  card.querySelector('.fx-remove').addEventListener('click', () => {
+    FX[fx.on] = false;                 // quitar la deja apagada; sus valores se quedan
+    FX[fx.card] = false;
+    renderEffectPanel();
+    scheduleSettingsSave();
+  });
+  const presetSel = card.querySelector('.fx-preset');
+  presetSel.addEventListener('change', () => {
+    if (presetSel.value === '') return;
+    applyPreset(fx, Number(presetSel.value));
+    scheduleSettingsSave();
+  });
+  fxCards[fx.id] = { el: card, presetSel };
+  return card;
+}
+
+function addEffect(fx) {
+  FX[fx.card] = true;
+  FX[fx.on] = true;
+  // Con intensidad 0 la tarjeta no haría nada: arranca con su primer preset.
+  if (!(P[fx.amp] > 0)) applyPreset(fx, 0);
+  const { el } = fxCards[fx.id];
+  el.classList.remove('collapsed');
+  el.querySelector('.fx-toggle').setAttribute('aria-expanded', 'true');
+  renderEffectPanel();
+  scheduleSettingsSave();
+}
+
+function renderEffectPanel() {
+  let shown = 0;
+  for (const fx of EFFECTS) {
+    const { el } = fxCards[fx.id];
+    const visible = fxVisible(fx);
+    el.classList.toggle('hidden', !visible);
+    const on = Boolean(FX[fx.on]);
+    el.classList.toggle('off', !on);
+    const eye = el.querySelector('.fx-eye');
+    eye.innerHTML = on ? ICON_EYE : ICON_EYE_OFF;
+    eye.setAttribute('aria-pressed', String(on));
+    eye.title = on ? `Apagar ${fx.name}` : `Prender ${fx.name}`;
+    eye.setAttribute('aria-label', eye.title);
+    syncPresetSelect(fx);
+    if (visible) shown += 1;
+  }
+  $('fxEmpty').classList.toggle('hidden', shown > 0);
+  const menu = $('fxMenu');
+  menu.innerHTML = '';
+  for (const fx of EFFECTS) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'fx-menu-item';
+    item.setAttribute('role', 'menuitem');
+    item.innerHTML = `<span>${fx.name}</span><span class="fx-block">${fx.block}</span>`;
+    item.disabled = fxVisible(fx);
+    item.addEventListener('click', () => {
+      closeEffectMenu();
+      addEffect(fx);
+    });
+    menu.appendChild(item);
+  }
+  $('fxAddBtn').disabled = shown === EFFECTS.length;
+}
+
+function closeEffectMenu() {
+  $('fxMenu').classList.add('hidden');
+  $('fxAddBtn').setAttribute('aria-expanded', 'false');
+}
+
+function buildEffectSliders() {
+  Object.assign(P, LEGACY_OFF);
+  for (const p of PARAMS) P[p[0]] = p[5];
+  for (const fx of EFFECTS) {
+    FX[fx.on] = DEFAULT_SETTINGS[fx.on];
+    FX[fx.card] = DEFAULT_SETTINGS[fx.card];
+  }
+  const list = $('fxList');
+  list.innerHTML = '';
+  for (const fx of EFFECTS) list.appendChild(buildEffectCard(fx));
+
+  const addBtn = $('fxAddBtn');
+  addBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = $('fxMenu').classList.toggle('hidden') === false;
+    addBtn.setAttribute('aria-expanded', String(open));
+    if (open) {
+      const first = $('fxMenu').querySelector('.fx-menu-item:not(:disabled)');
+      if (first) first.focus();
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.fx-add')) closeEffectMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('fxMenu').classList.contains('hidden')) {
+      closeEffectMenu();
+      addBtn.focus();
+    }
+  });
+  renderEffectPanel();
+
+  const container = $('generalSliders');
+  container.innerHTML = '';
   // Photo-only duration slider
   const durRow = document.createElement('div');
   durRow.className = 'row hidden';
@@ -666,13 +853,19 @@ function buildEffectSliders() {
   sliderInputs.photoDuration = durInput;
   sliderReadouts.photoDuration = durReadout;
   sliderRows.photoDuration = durRow;
-  container.insertBefore(durRow, firstHead);   // queda con los ajustes generales, antes de las capas
+  container.appendChild(durRow);
 }
 
 function collectCurrentSettings() {
-  const out = {};
+  // El drifting anterior va siempre apagado: así un meta.json viejo (melt 0,045...) no lo trae de vuelta
+  // en el render, igual que en la vista previa.
+  const out = { ...LEGACY_OFF };
   for (const [key] of PARAMS) {
     out[key] = P[key];
+  }
+  for (const fx of EFFECTS) {
+    out[fx.on] = Boolean(FX[fx.on]);
+    out[fx.card] = Boolean(FX[fx.card]);
   }
   out.invert = $('cInvert').checked;
   out.photoDuration = photoDuration;
@@ -681,14 +874,18 @@ function collectCurrentSettings() {
 
 function applyItemSettingsToUi(item) {
   const s = Object.assign({}, DEFAULT_SETTINGS, (item && item.settings) || {});
+  Object.assign(P, LEGACY_OFF);        // los valores viejos del drifting anterior se ignoran
   for (const [key, , , , , defVal] of PARAMS) {
-    const val = s[key] !== undefined ? Number(s[key]) : defVal;
-    P[key] = val;
-    if (sliderInputs[key]) {
-      sliderInputs[key].value = String(val);
-      sliderReadouts[key].textContent = String(val);
-    }
+    const num = Number(s[key]);
+    setSliderValue(key, Number.isFinite(num) ? num : defVal);
   }
+  const saved = (item && item.settings) || {};
+  for (const fx of EFFECTS) {
+    FX[fx.on] = s[fx.on] !== false;    // sin la clave (ajustes viejos): ojo abierto, como antes
+    // Ajustes de antes de las tarjetas (sin la clave): el efecto que se dibujaba entra al panel.
+    FX[fx.card] = fx.card in saved ? s[fx.card] === true : FX[fx.on] && P[fx.amp] > 0;
+  }
+  renderEffectPanel();
   photoDuration = Math.max(5, Math.min(60, parseInt(s.photoDuration ?? 15, 10) || 15));
   if (sliderInputs.photoDuration) {
     sliderInputs.photoDuration.value = String(photoDuration);
@@ -697,7 +894,6 @@ function applyItemSettingsToUi(item) {
   $('cInvert').checked = Boolean(s.invert);
 
   const isPhoto = Boolean(item && item.kind === 'photo');
-  sliderRows.parallax.classList.toggle('hidden', !isPhoto);
   sliderRows.photoDuration.classList.toggle('hidden', !isPhoto);
 }
 
