@@ -44,7 +44,13 @@
     </section>
 
     <section class="section">
-      <h2>Efectos</h2>
+      <div class="fx-section-head">
+        <h2>Efectos</h2>
+        <div class="fx-clip">
+          <button type="button" id="fxCopyBtn" class="btn-mini" title="Copiar los efectos seleccionados, o todos si no hay selección (Ctrl+C)">Copiar</button>
+          <button type="button" id="fxPasteBtn" class="btn-mini" title="Pegar efectos (Ctrl+V)" disabled>Pegar</button>
+        </div>
+      </div>
       <div id="generalSliders"></div>
       <div id="fxList" class="fx-list"></div>
       <p id="fxEmpty" class="fx-empty">Sin efectos. Agrega uno para empezar.</p>

@@ -22,6 +22,7 @@ César quiere los efectos de las referencias de Loka Vision en la app de video. 
   - Se agregan con «+ Agregar efecto». Cada tarjeta se pliega y se despliega, y tiene un ojo para apagarla y una × para quitarla.
   - Las tarjetas se acomodan solas según el orden de la pila ([0005](0005-pila-de-efectos.md)). No se arrastran, porque el orden fijo es lo que permite una sola pasada del shader.
   - Cada tarjeta muestra de 1 a 3 sliders principales; el resto va en «Avanzado». Hay presets, como «Loka resurrection».
+  - Los efectos se copian y se pegan entre fotos y videos, como en After Effects. Se seleccionan con clic en el nombre, Ctrl+clic o Ctrl+A, y se usan Ctrl+C / Ctrl+V o los botones del panel. Como cada efecto tiene una sola tarjeta por medio, pegar agrega las tarjetas que faltan y reemplaza los valores de las que ya están; no duplica. Se copian los parámetros y el ojo, pero nada propio del medio: profundidad, invertir ni duración de la foto. El portapapeles vive mientras la app está abierta.
   - Cada slider tiene un tooltip que dice qué hace.
   - La línea de tiempo con keyframes queda para después.
 - **Identidad:** todos los sliders nuevos arrancan en 0. Con todos en 0, el cuadro sale idéntico byte a byte al de antes.

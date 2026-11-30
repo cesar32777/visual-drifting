@@ -118,6 +118,8 @@ const sliderInputs = {};
 const sliderReadouts = {};
 const sliderRows = {};
 const fxCards = {};        // id del efecto -> { el, presetSel }
+const selectedFx = new Set();  // ids de las tarjetas seleccionadas (clic en el nombre, Ctrl+clic, Ctrl+A)
+let fxClipboard = null;        // efectos copiados: [{ id, on, values }]; vive mientras la app esté abierta
 
 let prog = null;
 let U = {};
@@ -704,8 +706,11 @@ function buildEffectCard(fx) {
   const bodyId = `fxBody_${fx.id}`;
   card.innerHTML = `
     <div class="fx-head">
-      <button type="button" class="fx-toggle" aria-expanded="true" aria-controls="${bodyId}">
-        <span class="fx-chev" aria-hidden="true"></span><span class="fx-name">${fx.name}</span><span class="fx-block">${fx.block}</span>
+      <button type="button" class="fx-toggle" aria-expanded="true" aria-controls="${bodyId}" title="Plegar o desplegar" aria-label="Plegar ${fx.name}">
+        <span class="fx-chev" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="fx-title" aria-pressed="false" title="Clic: seleccionar · Ctrl+clic: sumar a la selección · Doble clic: plegar">
+        <span class="fx-name">${fx.name}</span><span class="fx-block">${fx.block}</span>
       </button>
       <button type="button" class="fx-icon fx-eye"></button>
       <button type="button" class="fx-icon fx-remove" title="Quitar ${fx.name}" aria-label="Quitar ${fx.name}">×</button>
@@ -724,10 +729,14 @@ function buildEffectCard(fx) {
   for (const key of fx.adv) adv.appendChild(buildSliderRow(key));
 
   const toggle = card.querySelector('.fx-toggle');
-  toggle.addEventListener('click', () => {
+  const toggleCollapse = () => {
     const collapsed = card.classList.toggle('collapsed');
     toggle.setAttribute('aria-expanded', String(!collapsed));
-  });
+  };
+  toggle.addEventListener('click', toggleCollapse);
+  const title = card.querySelector('.fx-title');
+  title.addEventListener('click', (e) => selectEffect(fx, e.ctrlKey || e.metaKey || e.shiftKey));
+  title.addEventListener('dblclick', toggleCollapse);
   card.querySelector('.fx-eye').addEventListener('click', () => {
     FX[fx.on] = !FX[fx.on];
     renderEffectPanel();
@@ -736,6 +745,7 @@ function buildEffectCard(fx) {
   card.querySelector('.fx-remove').addEventListener('click', () => {
     FX[fx.on] = false;                 // quitar la deja apagada; sus valores se quedan
     FX[fx.card] = false;
+    selectedFx.delete(fx.id);
     renderEffectPanel();
     scheduleSettingsSave();
   });
@@ -775,8 +785,19 @@ function renderEffectPanel() {
     eye.title = on ? `Apagar ${fx.name}` : `Prender ${fx.name}`;
     eye.setAttribute('aria-label', eye.title);
     syncPresetSelect(fx);
+    if (!visible) selectedFx.delete(fx.id);
+    const selected = selectedFx.has(fx.id);
+    el.classList.toggle('selected', selected);
+    el.querySelector('.fx-title').setAttribute('aria-pressed', String(selected));
     if (visible) shown += 1;
   }
+  $('fxCopyBtn').disabled = shown === 0;
+  $('fxCopyBtn').textContent = selectedFx.size > 0 && selectedFx.size < shown ? `Copiar (${selectedFx.size})` : 'Copiar';
+  const pasteBtn = $('fxPasteBtn');
+  pasteBtn.disabled = !(fxClipboard && currentItem);
+  pasteBtn.title = fxClipboard
+    ? `Pegar ${fxClipboard.map((c) => EFFECTS.find((fx) => fx.id === c.id).name).join(', ')} (Ctrl+V)`
+    : 'Pegar efectos (Ctrl+V): primero copia los de otra foto o video';
   $('fxEmpty').classList.toggle('hidden', shown > 0);
   const menu = $('fxMenu');
   menu.innerHTML = '';
@@ -794,6 +815,75 @@ function renderEffectPanel() {
     menu.appendChild(item);
   }
   $('fxAddBtn').disabled = shown === EFFECTS.length;
+}
+
+// ---- Copiar y pegar efectos entre fotos y videos, como en After Effects. Cada efecto tiene una sola
+// tarjeta por medio: pegar agrega las que faltan y reemplaza los valores de las que ya están. No se
+// copia nada propio del medio (profundidad, invertir, duración de la foto).
+function selectEffect(fx, additive) {
+  if (additive) {
+    if (selectedFx.has(fx.id)) selectedFx.delete(fx.id);
+    else selectedFx.add(fx.id);
+  } else {
+    selectedFx.clear();
+    selectedFx.add(fx.id);
+  }
+  renderEffectPanel();
+}
+
+function selectAllEffects() {
+  for (const fx of EFFECTS) if (fxVisible(fx)) selectedFx.add(fx.id);
+  renderEffectPanel();
+}
+
+function clearEffectSelection() {
+  if (selectedFx.size === 0) return;
+  selectedFx.clear();
+  renderEffectPanel();
+}
+
+// Copia los seleccionados, o todas las tarjetas del panel si no hay selección. Devuelve si copió algo.
+function copyEffects() {
+  const shown = EFFECTS.filter(fxVisible);
+  const picked = selectedFx.size > 0 ? shown.filter((fx) => selectedFx.has(fx.id)) : shown;
+  if (picked.length === 0) return false;
+  fxClipboard = picked.map((fx) => ({
+    id: fx.id,
+    on: Boolean(FX[fx.on]),
+    values: Object.fromEntries([...fx.main, ...fx.adv].map((k) => [k, P[k]])),
+  }));
+  renderEffectPanel();
+  const btn = $('fxCopyBtn');
+  btn.textContent = picked.length === 1 ? `${picked[0].name} copiado` : `${picked.length} copiados`;
+  btn.classList.add('done');
+  clearTimeout(copyEffects.timer);
+  copyEffects.timer = setTimeout(() => {
+    btn.classList.remove('done');
+    renderEffectPanel();
+  }, 1400);
+  return true;
+}
+
+function pasteEffects() {
+  if (!fxClipboard || !currentItem) return false;
+  selectedFx.clear();
+  for (const entry of fxClipboard) {
+    const fx = EFFECTS.find((f) => f.id === entry.id);
+    for (const [k, v] of Object.entries(entry.values)) setSliderValue(k, v);
+    FX[fx.on] = entry.on;
+    FX[fx.card] = true;
+    selectedFx.add(fx.id);           // lo pegado queda seleccionado, como en After Effects
+  }
+  renderEffectPanel();
+  scheduleSettingsSave();
+  return true;
+}
+
+// Ctrl+C/V/A no se roban a un campo de texto; los sliders y casillas no copian texto, así que no cuentan.
+function isTextField(el) {
+  if (!el) return false;
+  if (el.isContentEditable || el.tagName === 'TEXTAREA') return true;
+  return el.tagName === 'INPUT' && !['range', 'checkbox', 'radio', 'button'].includes(el.type);
 }
 
 function closeEffectMenu() {
@@ -829,6 +919,28 @@ function buildEffectSliders() {
     if (e.key === 'Escape' && !$('fxMenu').classList.contains('hidden')) {
       closeEffectMenu();
       addBtn.focus();
+    } else if (e.key === 'Escape') {
+      clearEffectSelection();
+    }
+  });
+
+  $('fxCopyBtn').addEventListener('click', copyEffects);
+  $('fxPasteBtn').addEventListener('click', pasteEffects);
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.fx-card, .fx-clip')) clearEffectSelection();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat || isTextField(e.target)) return;
+    const k = e.key.toLowerCase();
+    if (k === 'c') {
+      // Sin tarjetas seleccionadas y con texto marcado en la página, se copia el texto.
+      if (selectedFx.size === 0 && String(window.getSelection()).trim()) return;
+      if (copyEffects()) e.preventDefault();
+    } else if (k === 'v') {
+      if (pasteEffects()) e.preventDefault();
+    } else if (k === 'a') {
+      e.preventDefault();
+      selectAllEffects();
     }
   });
   renderEffectPanel();
@@ -885,6 +997,7 @@ function applyItemSettingsToUi(item) {
     // Ajustes de antes de las tarjetas (sin la clave): el efecto que se dibujaba entra al panel.
     FX[fx.card] = fx.card in saved ? s[fx.card] === true : FX[fx.on] && P[fx.amp] > 0;
   }
+  selectedFx.clear();                  // la selección es del medio anterior; el portapapeles se queda
   renderEffectPanel();
   photoDuration = Math.max(5, Math.min(60, parseInt(s.photoDuration ?? 15, 10) || 15));
   if (sliderInputs.photoDuration) {
