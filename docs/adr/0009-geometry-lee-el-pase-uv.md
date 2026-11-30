@@ -27,3 +27,4 @@ Hoy Geometry se dibuja en coordenadas de pantalla y el patrón se desliza cuando
   - **Moaré:** dentro del plano `geoBands` recibe `length(fwidth(p0))` en vez de `cpp = 0`, así apaga las capas con celdas de pocos píxeles en las paredes vistas de lado. En el ladrillo quita el granulado de la capa fina, pero en el extremo rasante la capa 0 sigue con aliasing y deja puntos sueltos donde se apaga.
   - `herramientas/pase/geometry_pase.py` ya no parchea el shader: arma el lado a lado con `u_paseOn` en 0 y 1.
   - La vista previa (`app/ui/`) compila el shader nuevo, pero todavía no lee el pase. Detalle en `D:/drifting-video/pruebas/2026-11-28-pase-en-app/LEEME.md`.
+- **Congelado (2026-11-29):** la opción triplanar sobre posición 3D se eligió en [0011](0011-reconstruccion-densa-con-pase-de-posicion.md), porque los planos piden trabajo manual por clip. Este camino no se extiende ni se borra hasta que lo denso iguale o mejore su residuo.

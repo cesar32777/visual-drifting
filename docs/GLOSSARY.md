@@ -177,3 +177,11 @@ _Avoid_: UV map, pase de vectores
 **Plano trackeado**:
 Un plano (suelo, pared) colocado en la escena de Blender sobre la cámara reconstruida por tracking.
 _Avoid_: proxy, geometría proxy
+
+**Reconstrucción densa**:
+La escena del clip convertida en un punto 3D por cada píxel, y no solo en unos planos, calculada sin trabajo manual.
+_Avoid_: entorno 3D, nube de puntos (para el concepto completo)
+
+**Pase de posición**:
+Secuencia por cuadro que dice, por cada píxel visible, en qué punto de la reconstrucción densa está y hacia dónde mira su superficie. Geometry se tiende con eso sobre cualquier superficie. Reemplaza al pase UV.
+_Avoid_: pase XYZ, world position pass
