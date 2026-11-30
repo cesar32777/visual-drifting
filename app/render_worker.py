@@ -204,6 +204,29 @@ def _build_writer_cmd(
     return cmd
 
 
+def _capa_paths(out_path: Path, formato: str) -> tuple[Path, Path]:
+    """(fondo sin Geometry .mp4, capa de Geometry: carpeta de PNG o .mov) junto al MP4 horneado."""
+    fondo = out_path.with_name(f"{out_path.stem}_sin_geometry.mp4")
+    capa = out_path.with_name(f"{out_path.stem}_geometry" + (".mov" if formato == "prores" else ""))
+    return fondo, capa
+
+
+def _build_capa_cmd(out_w: int, out_h: int, fps: float, formato: str, capa: Path) -> list[str]:
+    """Capa de Geometry (ADR 0003): RGBA recto, secuencia PNG o ProRes 4444 con alfa."""
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{out_w}x{out_h}", "-r", f"{fps}", "-i", "pipe:0",
+        "-vf", "vflip",
+    ]
+    if formato == "prores":
+        cmd += ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
+                "-alpha_bits", "16", "-vendor", "apl0", str(capa)]
+    else:
+        capa.mkdir(parents=True, exist_ok=True)
+        cmd += ["-c:v", "png", "-pix_fmt", "rgba", "-start_number", "0", str(capa / "capa_%05d.png")]
+    return cmd
+
+
 def _configure_program_static(
     prog: moderngl.Program,
     settings: dict,
@@ -279,6 +302,7 @@ def _render_video(
     max_frames: int | None,
     pase_info: tuple[Path, float] | None = None,
     pase_out: dict | None = None,
+    capa_formato: str | None = None,
 ) -> tuple[int, int, float, int]:
     src_w = int(meta["width"])
     src_h = int(meta["height"])
@@ -355,6 +379,20 @@ def _render_video(
     t_in_err = _start_stderr_drain(proc_in.stderr, in_err)
     t_out_err = _start_stderr_drain(proc_out.stderr, out_err)
 
+    # Capa de Geometry (ADR 0003): además del horneado, el fondo con Geometry apagado (MP4) y la
+    # capa RGBA que puesta encima lo reconstruye. Dos pasadas más por cuadro, solo con la opción.
+    extras: list[tuple[subprocess.Popen, list[bytes], threading.Thread]] = []
+    fbo_capa = None
+    if capa_formato is not None:
+        fondo_path, capa_path = _capa_paths(out_path, capa_formato)
+        fbo_capa = ctx.simple_framebuffer((out_w, out_h), components=4)
+        for cmd in (_build_writer_cmd(out_w, out_h, fps, fondo_path, audio_src),
+                    _build_capa_cmd(out_w, out_h, fps, capa_formato, capa_path)):
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+            err: list[bytes] = []
+            extras.append((p, err, _start_stderr_drain(p.stderr, err)))
+
     frame_bytes = out_w * out_h * 3
     rendered = 0
     stopped_early = False
@@ -388,6 +426,16 @@ def _render_video(
             vao.render(moderngl.TRIANGLES)
             out_bytes = fbo.read(components=3, alignment=1)
             proc_out.stdin.write(out_bytes)
+            if fbo_capa is not None:
+                _set_uniform(prog, "u_geoAmt", 0.0)          # fondo: el mismo cuadro sin Geometry
+                vao.render(moderngl.TRIANGLES)
+                extras[0][0].stdin.write(fbo.read(components=3, alignment=1))
+                _set_uniform(prog, "u_geoAmt", float(settings["geoAmt"]))
+                _set_uniform(prog, "u_capa", 1)
+                fbo_capa.use()
+                vao.render(moderngl.TRIANGLES)
+                extras[1][0].stdin.write(fbo_capa.read(components=4, alignment=1))
+                _set_uniform(prog, "u_capa", 0)
 
             rendered += 1
             if rendered == 1 or rendered % 10 == 0 or rendered == expected_total:
@@ -406,8 +454,13 @@ def _render_video(
 
         emit_progress("finalizing", 99.0, "Cerrando MP4...")
         proc_out.stdin.close()
+        for p, _, _ in extras:
+            p.stdin.close()
         proc_in.stdout.close()
     except Exception:
+        for p, _, _ in extras:
+            p.kill()
+            p.wait()
         proc_in.kill()
         proc_out.kill()
         proc_in.wait()
@@ -429,6 +482,12 @@ def _render_video(
     if rc_out != 0:
         msg = b"".join(out_err).decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"ffmpeg writer failed (code {rc_out}): {msg}")
+    for p, err, t_err in extras:
+        rc = p.wait()
+        t_err.join(timeout=5.0)
+        if rc != 0:
+            msg = b"".join(err).decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"ffmpeg writer (capa de Geometry) failed (code {rc}): {msg}")
     if rendered == 0:
         raise RuntimeError("No frames were rendered from input video")
 
@@ -568,6 +627,13 @@ def _parse_args() -> argparse.Namespace:
         default=None,
         help="Optional cap on rendered frame count (for smoke tests)",
     )
+    parser.add_argument(
+        "--capa-geometry",
+        choices=("png", "prores"),
+        default=None,
+        help="Además del MP4 horneado: <stem>_sin_geometry.mp4 y la capa de Geometry con alfa "
+             "(<stem>_geometry/capa_NNNNN.png o <stem>_geometry.mov ProRes 4444). Solo video. ADR 0003.",
+    )
     return parser.parse_args()
 
 
@@ -604,6 +670,11 @@ def main() -> int:
             raise FileNotFoundError(f"Source file not found: {source_path}")
 
         settings = _parse_settings(args.settings_json)
+        if args.capa_geometry is not None:
+            if kind != "video":
+                raise ValueError("--capa-geometry solo está implementado para video")
+            if float(settings["geoAmt"]) <= 0.0:
+                raise ValueError("--capa-geometry pide Geometry encendido (geoAmt > 0)")
         d_min = np.float32(depth_info["d_min"])
         d_max = np.float32(depth_info["d_max"])
         d_span = np.float32(max(1e-6, float(d_max - d_min)))
@@ -641,6 +712,7 @@ def main() -> int:
                 args.max_frames,
                 carpeta_del_item(item_dir, meta),
                 pase_used,
+                args.capa_geometry,
             )
         else:
             out_w, out_h, fps, frames_rendered = _render_photo(
@@ -657,6 +729,17 @@ def main() -> int:
             )
 
         elapsed_s = round(time.perf_counter() - t0, 2)
+
+        capa_info = None
+        if args.capa_geometry is not None:
+            fondo_path, capa_path = _capa_paths(out_path, args.capa_geometry)
+            capa_info = {"formato": args.capa_geometry, "fondo": str(fondo_path), "capa": str(capa_path)}
+            try:
+                capa_info = {"formato": args.capa_geometry,
+                             "fondo": fondo_path.relative_to(item_dir).as_posix(),
+                             "capa": capa_path.relative_to(item_dir).as_posix()}
+            except ValueError:
+                pass
 
         try:
             rel_file = out_path.relative_to(item_dir).as_posix()
@@ -681,6 +764,8 @@ def main() -> int:
             }
             if pase_used:
                 render_entry["pase_uv"] = pase_used
+            if capa_info:
+                render_entry["capa_geometry"] = capa_info
             fresh_meta = load_meta(item_dir)
             renders_list = fresh_meta.setdefault("renders", [])
             renders_list[:] = [r for r in renders_list if r.get("file") != rel_file]
@@ -702,6 +787,7 @@ def main() -> int:
                     "elapsed_s": elapsed_s,
                     "render": render_entry,
                     "pase_uv": pase_used or None,
+                    **({"capa_geometry": capa_info} if capa_info else {}),
                 },
             }
         )

@@ -28,6 +28,9 @@ const int PASE_PLANOS = 8;
 uniform sampler2D u_pase;
 uniform float u_paseOn;
 uniform float u_paseD[PASE_PLANOS];
+// Capa de Geometry con alfa (ADR 0003): 0 = el render de siempre; 1 = sale la capa (RGB recto, A)
+// que, puesta en modo normal sobre el render con Geometry apagado, da el render horneado.
+uniform int   u_capa;
 // Melting (ADR 0010): ola de desplazamiento en coordenadas de pantalla. u_mlAmt = 0 lo apaga.
 uniform float u_mlAmt;       // intensidad: amplitud en % del alto
 uniform float u_mlStripes;   // franjas de signo alterno a lo alto (medias ondas)
@@ -431,6 +434,20 @@ vec3 geoConPase(vec3 base, vec2 q) {
   return g;
 }
 
+// Capa de Geometry (ADR 0003): Geometry no es una capa encima (el velo tiñe la imagen y la fusión
+// la ilumina), así que la capa se despeja contra el fondo conocido b = el mismo cuadro sin Geometry.
+// Se busca el alfa más chico tal que alfa * C + (1 - alfa) * b = o con C dentro de [0, 1]: fuera de
+// Geometry o = b y el alfa es 0, así el recorte a lo visible (superficie, pase) sale solo. El alfa
+// se redondea hacia arriba a 1/255 para que C no se salga al guardarlo en 8 bits.
+vec4 capaSobre(vec3 b, vec3 o) {
+  vec3 d = o - b;
+  vec3 hace = mix(-d / max(b, 1e-6), d / max(1.0 - b, 1e-6), step(0.0, d));
+  float al = clamp(max(hace.r, max(hace.g, hace.b)), 0.0, 1.0);
+  if (al < 0.5 / 255.0) return vec4(0.0);
+  al = min(1.0, ceil(al * 255.0 - 0.01) / 255.0);
+  return vec4(clamp(b + d / al, 0.0, 1.0), al);
+}
+
 void main() {
   if (u_view == 1) { outColor = vec4(vec3(depthAt(v_uv, 0.0)), 1.0); return; }
 
@@ -489,11 +506,19 @@ void main() {
   // 5. Efectos texturales antes del drifting (ADR 0005): Geometry se pinta sobre cada fase en su
   //    coordenada de origen, antes de mezclarlas. El patrón queda en la textura y el drifting lo
   //    arrastra y lo deforma igual que a la foto.
+  vec3 sinA = colA, sinB = colB;
   if (u_geoAmt > 0.0) {
     colA = geoConPase(colA, s + oA);
     colB = geoConPase(colB, s + oB);
   }
   float wA = 0.5 - 0.5 * cos(phA * 6.2831853);
   vec3 col = mix(colB, colA, wA);
+  // Capa de Geometry: la misma mezcla de fases con y sin Geometry, así la capa sale ya deformada
+  // por el drifting. Enganche del pase de posición (ADR 0011): cuando exista, su cobertura entra
+  // en geoConPase como hoy el peso del pase UV y la capa la hereda sin tocar esto.
+  if (u_capa == 1) {
+    outColor = capaSobre(clamp(mix(sinB, sinA, wA), 0.0, 1.0), clamp(col, 0.0, 1.0));
+    return;
+  }
   outColor = vec4(col, 1.0);
 }
