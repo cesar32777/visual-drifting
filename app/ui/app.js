@@ -594,7 +594,11 @@ function pasePosFrameIndex() {
 
 function renderPasePos() {
   const k = pasePosFrameIndex();
-  if (k === pasePos.frame) return;
+  // La malla se dibuja a la resolución del lienzo, no a la del clip: el pase se lee con NEAREST y,
+  // ampliado, cada píxel del clip se vería como un bloque y los bordes del patrón en escalera.
+  const resized = pasePos.w !== canvas.width || pasePos.h !== canvas.height;
+  if (k === pasePos.frame && !resized) return;
+  if (resized) ensurePasePosTargets(canvas.width, canvas.height);
   gl.useProgram(pasePos.prog);
   gl.uniformMatrix4fv(pasePos.U.u_proj, true, pasePosProj(k));
   gl.bindFramebuffer(gl.FRAMEBUFFER, pasePos.fbo);
