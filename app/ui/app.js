@@ -453,6 +453,265 @@ function uploadPlainVideoFrame(video) {
   gl.generateMipmap(gl.TEXTURE_2D);
 }
 
+// ---------------------------------------------------------------- Pase de posición (ADR 0011)
+// Con pase_posicion en el item, la vista previa dibuja la malla reducida del pase (malla_vista_previa.py) con la
+// cámara del cuadro que se ve y escribe en dos texturas float lo mismo que app/pase_posicion.py arma de los EXR para
+// el render final: u_pos = (posición en los ejes de la cámara 0 × escala del clip, cobertura) y
+// u_posN = (normal en esos ejes, D). Fuera de la malla quedan en 0, como fuera de la cobertura del pase.
+const POS_UNIT = 3;   // u_pos en la 3, u_posN en la 4 (0-2 son imagen, profundidad y video empaquetado)
+const POS_NEAR = 0.05;
+const POS_FAR = 500;
+const pasePos = {
+  ready: false, gen: 0, prog: null, U: {}, vao: null, nIdx: 0, fbo: null, depthRb: null, tex: null, texN: null,
+  info: null, w: 0, h: 0, frame: -1, mediaTime: -1, video: null,
+};
+
+const POS_VS = `#version 300 es
+in vec3 a_p;
+in vec3 a_n;
+uniform mat4 u_proj;   // mundo -> clip con la cámara del cuadro (Blender) y fila 0 = arriba de la imagen
+out vec3 v_p;
+out vec3 v_n;
+void main() {
+  v_p = a_p;
+  v_n = a_n;
+  gl_Position = u_proj * vec4(a_p, 1.0);
+}`;
+
+const POS_FS = `#version 300 es
+precision highp float;
+in vec3 v_p;
+in vec3 v_n;
+uniform vec3 u_C0;
+uniform mat3 u_R;       // mundo -> ejes de la cámara 0 del shader (x der., y abajo, z adelante)
+uniform float u_escala;
+uniform float u_ref;
+layout(location = 0) out vec4 o_pos;
+layout(location = 1) out vec4 o_posN;
+void main() {
+  vec3 X = v_p - u_C0;
+  vec3 n = u_R * v_n;
+  n /= max(length(n), 1e-12);
+  if (!gl_FrontFacing) n = -n;   // Cycles da la normal hacia la cámara en las caras de atrás
+  o_pos = vec4(u_R * X * u_escala, 1.0);
+  o_posN = vec4(n, clamp(0.5 * u_ref / max(length(X), 1e-9), 0.0, 1.0));
+}`;
+
+function linkProgram(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    throw new Error(gl.getProgramInfoLog(p) || 'Error enlazando shader');
+  }
+  return p;
+}
+
+function makeFloatTarget(w, h) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null);
+  configurePackedTexture(t);   // NEAREST y sin repetir: no se mezclan posiciones a través de una silueta
+  return t;
+}
+
+function freePasePos() {
+  pasePos.ready = false;
+  pasePos.gen += 1;
+  pasePos.frame = -1;
+  pasePos.mediaTime = -1;
+  pasePos.video = null;
+  if (!gl) return;
+  if (pasePos.vao) gl.deleteVertexArray(pasePos.vao);
+  for (const b of pasePos.buffers || []) gl.deleteBuffer(b);
+  pasePos.vao = null;
+  pasePos.buffers = [];
+  pasePos.nIdx = 0;
+}
+
+function ensurePasePosTargets(w, h) {
+  if (pasePos.fbo && pasePos.w === w && pasePos.h === h) return;
+  if (pasePos.fbo) {
+    gl.deleteFramebuffer(pasePos.fbo);
+    gl.deleteRenderbuffer(pasePos.depthRb);
+    gl.deleteTexture(pasePos.tex);
+    gl.deleteTexture(pasePos.texN);
+  }
+  gl.activeTexture(gl.TEXTURE0 + POS_UNIT);
+  pasePos.tex = makeFloatTarget(w, h);
+  gl.activeTexture(gl.TEXTURE0 + POS_UNIT + 1);
+  pasePos.texN = makeFloatTarget(w, h);
+  pasePos.depthRb = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, pasePos.depthRb);
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, w, h);
+  pasePos.fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, pasePos.fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pasePos.tex, 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, pasePos.texN, 0);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, pasePos.depthRb);
+  const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.activeTexture(gl.TEXTURE0);
+  if (st !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`Framebuffer del pase de posición incompleto (${st})`);
+  pasePos.w = w;
+  pasePos.h = h;
+}
+
+// Cámara del cuadro k (filas de 3×4, mundo -> cámara de Blender: x der., y arriba, z atrás) con los intrínsecos del
+// solve, como la cámara de render_malla.py; la fila 0 del framebuffer es la de arriba de la imagen, como en los EXR.
+function pasePosProj(k) {
+  const { vistas, focal_px: f, principal_px: pp, tamano } = pasePos.info;
+  const [w, h] = tamano;
+  const V = vistas[Math.min(Math.max(0, k), vistas.length - 1)];
+  const A = (POS_FAR + POS_NEAR) / (POS_FAR - POS_NEAR);
+  const B = (-2 * POS_FAR * POS_NEAR) / (POS_FAR - POS_NEAR);
+  const K = [
+    [2 * f / w, 0, 1 - 2 * pp[0] / w, 0],
+    [0, -2 * f / h, 2 * pp[1] / h - 1, 0],
+    [0, 0, -A, B],
+    [0, 0, -1, 0],
+  ];
+  const M = new Float32Array(16);   // filas; se sube con transpose = true
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 4; j++) {
+      let s = 0;
+      for (let q = 0; q < 3; q++) s += K[i][q] * V[q * 4 + j];
+      M[i * 4 + j] = s + (j === 3 ? K[i][3] : 0);
+    }
+  }
+  return M;
+}
+
+// Cuadro del video que se ve: el mediaTime del último cuadro presentado (requestVideoFrameCallback), o currentTime.
+// El cuadro k del pase es el k del clip (pts k / fps), igual que en render_worker.py.
+function pasePosFrameIndex() {
+  const fps = Number(currentItem && currentItem.fps) || 30;
+  const vid = activeVideoEl();
+  const t = pasePos.mediaTime >= 0 ? pasePos.mediaTime : (vid ? vid.currentTime : 0);
+  return Math.min(pasePos.info.vistas.length - 1, Math.max(0, Math.floor(t * fps + 1e-3)));
+}
+
+function renderPasePos() {
+  const k = pasePosFrameIndex();
+  if (k === pasePos.frame) return;
+  gl.useProgram(pasePos.prog);
+  gl.uniformMatrix4fv(pasePos.U.u_proj, true, pasePosProj(k));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, pasePos.fbo);
+  gl.viewport(0, 0, pasePos.w, pasePos.h);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+  gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]);
+  gl.clearBufferfv(gl.DEPTH, 0, [1]);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LESS);
+  // La fila 0 arriba espeja la imagen: las caras que miran a la cámara quedan en sentido horario.
+  gl.frontFace(gl.CW);
+  gl.bindVertexArray(pasePos.vao);
+  gl.drawElements(gl.TRIANGLES, pasePos.nIdx, gl.UNSIGNED_INT, 0);
+  gl.bindVertexArray(null);
+  gl.frontFace(gl.CCW);
+  gl.disable(gl.DEPTH_TEST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.useProgram(prog);
+  pasePos.frame = k;
+}
+
+function addItemWarning(text) {
+  if (!currentItem) return;
+  currentItem.warnings = [...(Array.isArray(currentItem.warnings) ? currentItem.warnings : []), text];
+  renderWarnings();
+}
+
+async function loadPasePos(gen) {
+  const itemId = currentItem.id;
+  const base = `/pase_posicion/${encodeURIComponent(itemId)}`;
+  const t0 = performance.now();
+  try {
+    if (!gl.getExtension('EXT_color_buffer_float')) {
+      throw new Error('WebGL2 sin EXT_color_buffer_float: no se puede dibujar el pase de posición');
+    }
+    const resp = await fetch(`${base}/vista.json`, { cache: 'no-store' });
+    if (!resp.ok) throw new Error(`vista.json: ${resp.status} ${await resp.text()}`);
+    const info = await resp.json();
+    if (gen !== loadGeneration) return;
+    if (!info.malla) {
+      throw new Error('Falta la malla de vista previa del pase de posición: córrela con '
+        + 'herramientas/posicion/malla_vista_previa.py');
+    }
+    const binResp = await fetch(`${base}/malla.bin`, { cache: 'no-store' });
+    if (!binResp.ok) throw new Error(`malla.bin: ${binResp.status}`);
+    const buf = await binResp.arrayBuffer();
+    if (gen !== loadGeneration) return;
+    const nv = info.malla.vertices;
+    const nf = info.malla.triangulos;
+    if (buf.byteLength !== nv * 24 + nf * 12) {
+      throw new Error(`malla.bin no tiene el tamaño de malla.json (${buf.byteLength} bytes)`);
+    }
+    if (!pasePos.prog) {
+      pasePos.prog = linkProgram(POS_VS, POS_FS);
+      for (const name of ['u_proj', 'u_C0', 'u_R', 'u_escala', 'u_ref']) {
+        pasePos.U[name] = gl.getUniformLocation(pasePos.prog, name);
+      }
+    }
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const bufs = [];
+    for (const [name, off] of [['a_p', 0], ['a_n', nv * 12]]) {
+      const b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(buf, off, nv * 3), gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(pasePos.prog, name);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+      bufs.push(b);
+    }
+    const ib = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(buf, nv * 24, nf * 3), gl.STATIC_DRAW);
+    bufs.push(ib);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    freePasePos();
+    pasePos.gen = gen;
+    pasePos.vao = vao;
+    pasePos.buffers = bufs;
+    pasePos.nIdx = nf * 3;
+    pasePos.info = info;
+    ensurePasePosTargets(info.tamano[0], info.tamano[1]);
+    gl.useProgram(pasePos.prog);
+    gl.uniform3fv(pasePos.U.u_C0, info.C0);
+    gl.uniformMatrix3fv(pasePos.U.u_R, true, info.R);
+    gl.uniform1f(pasePos.U.u_escala, info.escala);
+    gl.uniform1f(pasePos.U.u_ref, info.ref);
+    gl.useProgram(prog);
+    gl.activeTexture(gl.TEXTURE0 + POS_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, pasePos.tex);
+    gl.activeTexture(gl.TEXTURE0 + POS_UNIT + 1);
+    gl.bindTexture(gl.TEXTURE_2D, pasePos.texN);
+    gl.activeTexture(gl.TEXTURE0);
+    watchPresentedFrames(gen);
+    pasePos.ready = true;
+    pasePos.loadMs = performance.now() - t0;
+  } catch (err) {
+    if (gen !== loadGeneration) return;
+    console.error(err);
+    addItemWarning(err.message || String(err));
+  }
+}
+
+function watchPresentedFrames(gen) {
+  const vid = activeVideoEl();
+  if (!vid || typeof vid.requestVideoFrameCallback !== 'function') return;
+  pasePos.video = vid;
+  const cb = (_now, md) => {
+    if (gen !== loadGeneration || pasePos.video !== vid) return;
+    pasePos.mediaTime = md.mediaTime;
+    vid.requestVideoFrameCallback(cb);
+  };
+  vid.requestVideoFrameCallback(cb);
+}
+
 function layout() {
   if (!gl || !canvasWrap) return;
   const availW = Math.max(1, canvasWrap.clientWidth);
@@ -477,6 +736,15 @@ const lodFor = (size, target) => Math.max(0, Math.log2(size / target));
 
 function draw(seconds) {
   if (!gl || !prog) return;
+  if (pasePos.ready) renderPasePos();
+  if (U.u_posOn) {
+    // Sin pase, u_pos y u_posN quedan en la unidad 0 como antes: ligados a otra unidad, ANGLE cambiaba 1/255 en
+    // unos 500 píxeles del cuadro aun con u_posOn = 0 (regresión de T39).
+    const on = pasePos.ready;
+    gl.uniform1f(U.u_posOn, on ? 1.0 : 0.0);
+    gl.uniform1i(U.u_pos, on ? POS_UNIT : 0);
+    gl.uniform1i(U.u_posN, on ? POS_UNIT + 1 : 0);
+  }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, canvas.width, canvas.height);
 
@@ -1206,6 +1474,7 @@ function loadImagePromise(url) {
 
 async function loadItemPreview() {
   const gen = ++loadGeneration;
+  freePasePos();
   lastUploadedVideoTime = -1;
   videoFrameDirty = false;
   plainVideoSize = { w: 0, h: 0 };
@@ -1247,6 +1516,7 @@ async function loadItemPreview() {
       previewMode = 'empty';
       setStageMessage('No se encontró el archivo de video.');
     }
+    if (previewMode !== 'empty' && currentItem.pase_posicion) loadPasePos(gen);
     updateTransportUi();
     return;
   }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import mimetypes
 import re
@@ -135,6 +136,10 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
                 self._serve_file(target, allow_range=False, send_body=send_body)
                 return
 
+            if req_path.startswith("/pase_posicion/"):
+                self._serve_pase_posicion(req_path[len("/pase_posicion/"):], send_body=send_body)
+                return
+
             if req_path.startswith("/media/"):
                 rel = req_path[len("/media/"):]
                 target = _safe_resolve(VIDEOS_DIR, rel)
@@ -154,6 +159,40 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
             if _is_disconnect_oserror(exc):
                 return
             logger.exception("Error serving %s", req_path)
+
+    def _serve_pase_posicion(self, rest: str, *, send_body: bool) -> None:
+        """Vista previa del pase de posición (ADR 0011): /pase_posicion/<item>/vista.json (cámaras y normalización
+        de app/pase_posicion.py) y /pase_posicion/<item>/malla.bin (malla reducida). El pase vive fuera del item."""
+        from app import library, pase_posicion  # aquí: OpenEXR solo se carga si un item tiene el pase
+
+        item_id, _, nombre = rest.partition("/")
+        try:
+            item_dir = library._validate_item_id(item_id)
+            info = pase_posicion.carpeta_del_item(item_dir, library.load_meta(item_dir))
+        except ValueError:
+            self._send_error_text(HTTPStatus.FORBIDDEN, "Ruta no permitida")
+            return
+        except FileNotFoundError as exc:
+            self._send_error_text(HTTPStatus.NOT_FOUND, str(exc))
+            return
+        if info is None:
+            self._send_error_text(HTTPStatus.NOT_FOUND, "El item no tiene pase de posición")
+            return
+        if nombre == "malla.bin":
+            self._serve_file(info[0] / pase_posicion.CARPETA_VISTA / "malla.bin", allow_range=False,
+                             send_body=send_body)
+            return
+        if nombre != "vista.json":
+            self._send_error_text(HTTPStatus.NOT_FOUND, "No encontrado")
+            return
+        body = json.dumps(pase_posicion.vista_previa(*info)).encode("utf-8")
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._send_no_cache_headers()
+        self.end_headers()
+        if send_body:
+            self.wfile.write(body)
 
     def _send_no_cache_headers(self) -> None:
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")

@@ -111,3 +111,42 @@ class PasePosicion:
         nrm[v, :3] = n
         nrm[v, 3] = np.clip(0.5 * self.ref / np.maximum(np.linalg.norm(X, axis=1), 1e-9), 0.0, 1.0)
         return pos, nrm
+
+
+# Vista previa (T39): la UI dibuja la malla del pase reducida (herramientas/posicion/malla_vista_previa.py, en
+# <pase>/vista_previa/) con la cámara de cada cuadro y aplica en su shader la misma normalización que texturas().
+CARPETA_VISTA = "vista_previa"
+_vistas: dict[tuple, dict] = {}
+
+
+def vista_previa(carpeta: Path, camara_json: Path) -> dict:
+    """Lo que necesita la vista previa para dibujar el pase: cámaras por cuadro (mundo -> cámara de Blender, filas
+    de 3×4), intrínsecos, normalización por clip (C0, R, escala y ref de PasePosicion) y la malla reducida.
+    "malla" es None si todavía no se generó."""
+    bin_ = carpeta / CARPETA_VISTA / "malla.bin"
+    clave = (str(carpeta), str(camara_json), bin_.stat().st_mtime if bin_.is_file() else 0.0)
+    if clave in _vistas:
+        return _vistas[clave]
+    pos = PasePosicion(carpeta, camara_json)
+    cam = json.loads(camara_json.read_text(encoding="utf-8"))["camara"]
+    vistas = []
+    for m in cam["matrices_por_cuadro"]:
+        M = np.array(m, np.float64)
+        Rt = M[:3, :3].T                       # mundo -> cámara de Blender (x der., y arriba, z atrás)
+        vistas.append(np.hstack([Rt, (-Rt @ M[:3, 3])[:, None]]).ravel().tolist())
+    malla = None
+    if bin_.is_file() and (carpeta / CARPETA_VISTA / "malla.json").is_file():
+        malla = json.loads((carpeta / CARPETA_VISTA / "malla.json").read_text(encoding="utf-8"))
+    out = {
+        "tamano": [pos.w, pos.h],
+        "focal_px": pos.f,
+        "principal_px": [float(x) for x in cam.get("principal_px", [pos.w / 2, pos.h / 2])],
+        "vistas": vistas,
+        "C0": pos.C0.tolist(),
+        "R": pos.R.ravel().tolist(),
+        "escala": pos.escala,
+        "ref": pos.ref,
+        "malla": malla,
+    }
+    _vistas[clave] = out
+    return out
