@@ -28,6 +28,14 @@ const int PASE_PLANOS = 8;
 uniform sampler2D u_pase;
 uniform float u_paseOn;
 uniform float u_paseD[PASE_PLANOS];
+// Pase de posición (ADR 0011): dentro de la cobertura Geometry se tiende en triplanar sobre la posición
+// y la normal del mundo que entrega Blender (app/pase_posicion.py). u_pos: RGBA float, xyz = posición en
+// los ejes de la cámara del cuadro 0 (x der., y abajo, z adelante), normalizada por clip; w = cobertura.
+// u_posN: xyz = normal en esos ejes, w = D (fase y tono, fija por punto del mundo). u_posOn = 0 lo apaga;
+// encendido, gana sobre el pase UV y fuera de la cobertura no hay Geometry.
+uniform sampler2D u_pos;
+uniform sampler2D u_posN;
+uniform float u_posOn;
 // Capa de Geometry con alfa (ADR 0003): 0 = el render de siempre; 1 = sale la capa (RGB recto, A)
 // que, puesta en modo normal sobre el render con Geometry apagado, da el render horneado.
 uniform int   u_capa;
@@ -275,21 +283,49 @@ vec3 geoPos(vec2 uv, float d) {
 // Mosaico de celdas en espejo tendido sobre la escena. La profundidad hace dos cosas: achica
 // el dibujo en lo lejano y desfasa sus anillos, así el patrón se dobla con el relieve y se
 // corta en las siluetas en vez de quedar como un velo plano delante de la imagen.
-// plano = true (ADR 0009): el patrón se dibuja en la coordenada del plano ps.xy del pase UV, con la
+// modo 1 (ADR 0009): el patrón se dibuja en la coordenada del plano ps.xy del pase UV, con la
 // profundidad de referencia del plano, sin escorzo de profundidad (el (u, v) ya lleva la perspectiva)
-// y con la cobertura del pase como máscara de superficie. Se llama siempre con un literal, así cada
-// llamada compila solo su camino; con plano = false es Geometry sin pase.
-vec3 geometryEn(vec3 base, vec2 q, vec4 ps, const bool plano) {
+// y con la cobertura del pase como máscara de superficie. modo 2 (ADR 0011): pase de posición, ps =
+// u_pos y pn = u_posN; las bandas se tienden en triplanar sobre la posición del mundo con el escorzo
+// completo (sin u_geoPersp), y la tesela hexagonal y el caleidoscopio usan las coordenadas del plano
+// triplanar dominante. modo 0: Geometry sin pase. Se llama siempre con un literal, así cada llamada
+// compila solo su camino.
+vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
+  bool plano = modo == 1, posi = modo == 2, enPase = modo != 0;
   float t = u_time * u_geoSpeed, k = u_depthAmt;
   float D = plano ? u_paseD[clamp(int(ps.w + 0.5), 0, PASE_PLANOS - 1)]   // fija por plano: no cambia con cada cuadro
+          : posi ? pn.w                             // fija por punto del mundo (distancia a la cámara del cuadro 0)
                   : depthAt(q, u_dfine + 2.0);      // relieve suavizado: el dibujo no se rompe en el follaje
   float Z = mix(1.0, mix(1.9, 0.8, D), k);          // lo lejano lleva el patrón más pequeño
-  vec2 p0 = GEO_ROT * ((plano ? ps.xy : (q - 0.5) * vec2(u_aspect, 1.0)) * Z * u_geoScale);
+  // pc: coordenada 2D del patrón fuera de pantalla (plano del pase UV, o plano triplanar dominante)
+  vec2 pc = ps.xy;
+  vec3 wP = vec3(0.0);
+  if (posi) {
+    vec3 an = abs(pn.xyz);
+    wP = max(an - 0.3, 0.0);                        // el mismo reparto entre planos que el escorzo
+    wP *= wP;
+    wP /= max(wP.x + wP.y + wP.z, 1e-6);
+    pc = an.y >= max(an.x, an.z) ? ps.xz : (an.x >= an.z ? ps.zy : ps.xy);
+  }
+  vec2 p0 = GEO_ROT * ((enPase ? pc : (q - 0.5) * vec2(u_aspect, 1.0)) * Z * u_geoScale);
 
   float f = 0.0, hue = 0.0, crease = 0.0;
   if (u_geoHex < 1.0) {
     vec2 fh;
-    if (plano || u_geoPersp <= 0.0) {
+    if (posi) {
+      // Pase de posición: el punto y su normal vienen del mundo, así el patrón queda pegado a la
+      // superficie aunque la cámara se mueva. Suelo (xz), cara de frente (xy) o cara lateral (zy).
+      vec3 P = ps.xyz * u_geoScale;
+      vec2 cF = GEO_ROT * P.xy;
+      vec2 cG = GEO_ROT * P.xz + vec2(3.7, 1.3);
+      vec2 cS = GEO_ROT * P.zy + vec2(7.1, 5.9);
+      vec3 cpp = vec3(length(fwidth(cS)), length(fwidth(cG)), length(fwidth(cF)));
+      float ph = D * k * 1.5;
+      fh = vec2(0.0);
+      if (wP.z > 0.0) fh += wP.z * geoBands(cF, t, ph, cpp.z);
+      if (wP.y > 0.0) fh += wP.y * geoBands(cG, t, ph, cpp.y);
+      if (wP.x > 0.0) fh += wP.x * geoBands(cS, t, ph, cpp.x);
+    } else if (plano || u_geoPersp <= 0.0) {
       // de frente a la pantalla (o en el plano del pase). En el plano las celdas se achican en las
       // paredes vistas de lado: con sus celdas por píxel geoBands apaga las capas finas (moaré).
       fh = geoBands(p0, t, D * k * 1.5, plano ? length(fwidth(p0)) : 0.0);
@@ -331,8 +367,8 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, const bool plano) {
     // regulares. Cada capa de detalle es la malla anterior girada 30° y √3 veces más fina: sus
     // rosetas caen sobre centros y vértices de la anterior y el dibujo sigue siendo una sola tesela.
     mat2 M = u_geoScale * GEO_ROT;
-    vec2 pf = plano ? ps.xy : (q - 0.5) * vec2(u_aspect, 1.0);
-    float px = plano ? 0.7071068 * length(fwidth(ps.xy)) : fwidth(v_uv.y);   // alto de un píxel
+    vec2 pf = enPase ? pc : (q - 0.5) * vec2(u_aspect, 1.0);
+    float px = enPase ? 0.7071068 * length(fwidth(pc)) : fwidth(v_uv.y);   // alto de un píxel
     float fh = 0.0, hh = 0.0, amp = 1.0, tot = 0.0, pw = 0.0;
     for (int i = 0; i < 4; i++) {
       float cells = length(M[0]);
@@ -361,7 +397,9 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, const bool plano) {
   // En las siluetas y en el follaje suelto la profundidad fina se aparta de su promedio local,
   // y el fondo más lejano (cielo) queda fuera.
   float surf;
-  if (plano) {
+  if (posi) {
+    surf = ps.w;                                            // pase de posición: su cobertura
+  } else if (plano) {
     surf = ps.w >= 0.0 ? 1.0 : 0.0;                         // en el plano: la cobertura del pase
   } else {
     float rough = abs(depthAt(q, u_dfine) - depthAt(q, u_dfine + 3.0));
@@ -405,13 +443,13 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, const bool plano) {
   //    en juntas y a la pulsación.
   if (u_geoKal > 0.0) {
     mat2 M = u_geoScale * GEO_ROT;
-    vec2 P = M * (plano ? ps.xy : (q - 0.5) * vec2(u_aspect, 1.0));
+    vec2 P = M * (enPase ? pc : (q - 0.5) * vec2(u_aspect, 1.0));
     vec2 h = geoHexCell(P);
     float ang = atan(h.y, h.x) - t * 0.15, r = length(h);   // los ejes giran despacio
     ang = mod(ang, 1.0471976);                               // sector de 60°
     ang = min(ang, 1.0471976 - ang) + t * 0.15;              // espejo dentro del sector
     // en el plano, el desplazamiento dentro de la celda se lleva a pantalla como si el plano fuera de frente
-    vec2 qs = plano ? q + inverse(M) * (r * vec2(cos(ang), sin(ang)) - h) / vec2(u_aspect, 1.0)
+    vec2 qs = enPase ? q + inverse(M) * (r * vec2(cos(ang), sin(ang)) - h) / vec2(u_aspect, 1.0)
                     : 0.5 + inverse(M) * (P - h + r * vec2(cos(ang), sin(ang))) / vec2(u_aspect, 1.0);
     vec3 kal = textureGrad(u_tex, muv(qs), dFdx(v_uv), dFdy(v_uv)).rgb;
     vec3 ah = abs(vec3(h.x, dot(h, vec2(0.5, 0.8660254)), dot(h, vec2(-0.5, 0.8660254))));
@@ -421,15 +459,22 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, const bool plano) {
   return res;
 }
 
-vec3 geometry(vec3 base, vec2 q) { return geometryEn(base, q, vec4(0.0, 0.0, 0.0, -1.0), false); }
+vec3 geometry(vec3 base, vec2 q) { return geometryEn(base, q, vec4(0.0, 0.0, 0.0, -1.0), vec4(0.0), 0); }
 
 // ADR 0009: dentro de los planos el patrón sale del pase, leído en el punto ya desplazado por el
 // drifting; fuera, Geometry como sin pase. En el borde se mezclan por el peso del pase.
+// ADR 0011: con el pase de posición, gana sobre el UV; se lee también en el punto desplazado y fuera
+// de su cobertura no hay Geometry (sin rama que salga antes: las derivadas del patrón siguen valiendo).
 vec3 geoConPase(vec3 base, vec2 q) {
+  if (u_posOn > 0.0) {
+    vec4 ps = textureLod(u_pos, muv(q), 0.0);
+    vec4 pn = textureLod(u_posN, muv(q), 0.0);
+    return mix(base, geometryEn(base, q, ps, pn, 2), ps.w);
+  }
   vec3 g = geometry(base, q);
   if (u_paseOn > 0.0) {
     vec4 ps = textureLod(u_pase, muv(q), 0.0);
-    g = mix(g, geometryEn(base, q, ps, true), ps.z);
+    g = mix(g, geometryEn(base, q, ps, vec4(0.0), 1), ps.z);
   }
   return g;
 }
@@ -514,8 +559,8 @@ void main() {
   float wA = 0.5 - 0.5 * cos(phA * 6.2831853);
   vec3 col = mix(colB, colA, wA);
   // Capa de Geometry: la misma mezcla de fases con y sin Geometry, así la capa sale ya deformada
-  // por el drifting. Enganche del pase de posición (ADR 0011): cuando exista, su cobertura entra
-  // en geoConPase como hoy el peso del pase UV y la capa la hereda sin tocar esto.
+  // por el drifting. Con el pase de posición (ADR 0011), su cobertura entra en geoConPase como el
+  // peso del pase UV y la capa la hereda sin tocar esto.
   if (u_capa == 1) {
     outColor = capaSobre(clamp(mix(sinB, sinA, wA), 0.0, 1.0), clamp(col, 0.0, 1.0));
     return;

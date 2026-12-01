@@ -26,6 +26,8 @@ from PIL import Image, ImageOps
 
 from app.config import CHECKPOINTS, DEFAULT_SETTINGS, QUALITY, SHADERS_DIR
 from app.library import load_meta, save_meta_atomic
+from app.pase_posicion import PasePosicion
+from app.pase_posicion import carpeta_del_item as carpeta_posicion_del_item
 from app.pase_uv import Pase, carpeta_del_item
 
 _VS_SRC = """#version 330 core
@@ -307,6 +309,8 @@ def _render_video(
     pase_out: dict | None = None,
     capa_formato: str | None = None,
     calidad: str = "estandar",
+    posicion_info: tuple[Path, Path] | None = None,
+    posicion_out: dict | None = None,
 ) -> tuple[int, int, float, int]:
     src_w = int(meta["width"])
     src_h = int(meta["height"])
@@ -328,6 +332,31 @@ def _render_video(
     if max_frames is not None:
         expected_total = min(expected_total, max_frames) if expected_total > 0 else max_frames
     expected_total = max(1, expected_total)
+
+    # Pase de posición (ADR 0011): Geometry se tiende en triplanar sobre la posición y la normal del mundo.
+    # Si está, gana sobre el pase UV (que no se carga); sin él, u_posOn queda en 0.
+    pos = None
+    tex_pos = tex_pos_n = None
+    if posicion_info is not None:
+        emit_progress("loading", 2.0, "Leyendo el pase de posición...")
+        pos = PasePosicion(*posicion_info)
+        if (pos.w, pos.h) != (out_w, out_h):
+            raise ValueError(f"El pase de posición ({pos.w}x{pos.h}) no tiene el tamaño del clip ({out_w}x{out_h}).")
+        tex_pos = ctx.texture((pos.w, pos.h), 4, dtype="f4", alignment=1)
+        tex_pos_n = ctx.texture((pos.w, pos.h), 4, dtype="f4", alignment=1)
+        for unidad, tx in ((3, tex_pos), (4, tex_pos_n)):
+            tx.filter = (moderngl.NEAREST, moderngl.NEAREST)   # sin mezclar posiciones a través de una silueta
+            tx.repeat_x = False
+            tx.repeat_y = False
+            tx.use(location=unidad)
+        _set_uniform(prog, "u_pos", 3)
+        _set_uniform(prog, "u_posN", 4)
+        _set_uniform(prog, "u_posOn", 1.0)
+        pase_info = None
+        if posicion_out is not None:
+            posicion_out.update(pos.resumen())
+    else:
+        _set_uniform(prog, "u_posOn", 0.0)
 
     # Pase UV (ADR 0009): Geometry lee el (u, v) de cada plano; sin pase, u_paseOn queda en 0.
     pase = None
@@ -424,6 +453,10 @@ def _render_video(
             tex_depth.build_mipmaps()
             if pase is not None:
                 tex_pase.write(np.ascontiguousarray(pase.textura(rendered)[0]).tobytes())
+            if pos is not None:
+                t_pos, t_pos_n = pos.texturas(rendered)
+                tex_pos.write(t_pos.tobytes())
+                tex_pos_n.write(t_pos_n.tobytes())
 
             _set_uniform(prog, "u_time", float(rendered) / fps)
             fbo.use()
@@ -710,6 +743,7 @@ def main() -> int:
         vao = ctx.simple_vertex_array(prog, vbo, "a_pos")
 
         pase_used: dict = {}
+        posicion_used: dict = {}
         if kind == "video":
             out_w, out_h, fps, frames_rendered = _render_video(
                 ctx,
@@ -727,6 +761,8 @@ def main() -> int:
                 pase_used,
                 args.capa_geometry,
                 args.calidad,
+                carpeta_posicion_del_item(item_dir, meta),
+                posicion_used,
             )
         else:
             out_w, out_h, fps, frames_rendered = _render_photo(
@@ -779,6 +815,8 @@ def main() -> int:
             }
             if pase_used:
                 render_entry["pase_uv"] = pase_used
+            if posicion_used:
+                render_entry["pase_posicion"] = posicion_used
             if capa_info:
                 render_entry["capa_geometry"] = capa_info
             if args.calidad != "estandar":
@@ -804,6 +842,7 @@ def main() -> int:
                     "elapsed_s": elapsed_s,
                     "render": render_entry,
                     "pase_uv": pase_used or None,
+                    **({"pase_posicion": posicion_used} if posicion_used else {}),
                     **({"capa_geometry": capa_info} if capa_info else {}),
                 },
             }
