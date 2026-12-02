@@ -45,6 +45,8 @@ from mathutils import Matrix, Vector
 MIN_PUNTOS_PLANO = 15
 MIN_INLIERS_PLANO = 10
 MIN_ANCHO_PLANO = 0.15
+# nombre de la pista -> [cuadro de su detección, x, y] (px, origen arriba a la izquierda); solo para --diagnostico
+DETECCION = {}
 
 
 def args():
@@ -59,6 +61,20 @@ def args():
     ap.add_argument("--error-limpieza", type=float, default=0,
                     help="px; >0 borra puntos con más error y vuelve a resolver. En ladrillo, con focal refinada rompió el "
                          "solve (88 cámaras, 187 px); con --focal 930 --focal-fija --error-limpieza 2 dio el mejor solve (0,41 px)")
+    ap.add_argument("--limpieza", choices=["una", "iterativa"], default="una",
+                    help="una: tras el solve 1 borra una vez las pistas con más de --error-limpieza px y vuelve a "
+                         "resolver (como antes). iterativa: borra las pistas con error > mediana + k·1,4826·MAD de los "
+                         "errores por pista (y > --error-limpieza si se da) y vuelve a resolver, hasta que no quede ninguna")
+    ap.add_argument("--filtro-epipolar", action="store_true",
+                    help="con --keyframes A B: antes del solve 1 borra las pistas que no siguen la geometría epipolar "
+                         "entre A y B (LMedS, umbral 2,5 sigma robusto); libmv arranca con ellas sin RANSAC")
+    ap.add_argument("--silenciar-marcas", action="store_true",
+                    help="tras la limpieza por pista: silencia las marcas sueltas con error de reproyección > mediana + "
+                         "k·1,4826·MAD de los errores por marca (y > --error-limpieza) y vuelve a resolver, hasta que no "
+                         "quede ninguna. Son pistas que se resbalan unos cuadros (10-60 px) sin que su promedio pase el "
+                         "umbral, y tiran de la cámara de esos cuadros: el bundle de libmv no tiene pérdida robusta")
+    ap.add_argument("--limpieza-k", type=float, default=3.0, help="iterativa: k del umbral (identificador de Hampel)")
+    ap.add_argument("--limpieza-rondas", type=int, default=10, help="iterativa: máximo de solves de limpieza")
     ap.add_argument("--focal-fija", action="store_true", help="no refina la focal")
     ap.add_argument("--distorsion", action="store_true", help="refina la distorsión radial (el pase no la aplica)")
     ap.add_argument("--superficie", choices=["plano", "malla"], default="malla",
@@ -69,6 +85,8 @@ def args():
     ap.add_argument("--solo-solve", action="store_true", help="no renderiza el pase")
     ap.add_argument("--pistas", action="store_true",
                     help="escribe pistas.json: puntos 3D del solve con sus marcas 2D por cuadro (ADR 0011)")
+    ap.add_argument("--diagnostico", action="store_true",
+                    help="escribe diagnostico.json: cada pista tras cada solve (bundle, error, marcas, detección)")
     ap.add_argument("--detectar-cada", type=int, default=0, metavar="K",
                     help="0 = detecta solo en el cuadro 1 y el último; K > 0 detecta también cada K cuadros y sigue en ambos sentidos")
     ap.add_argument("--keyframes", type=int, nargs=2, metavar=("A", "B"),
@@ -139,6 +157,10 @@ def trackear(clip, sc, a, n):
                     bpy.ops.clip.delete_track()
                     nuevos.remove(t)
                     duplicados += 1
+        for t in nuevos:
+            m = t.markers.find_frame(frame, exact=True)
+            if m is not None:
+                DETECCION[t.name] = [frame, round(m.co[0] * w, 2), round(h - m.co[1] * h, 2)]
         en_frame = sum(t.markers.find_frame(frame, exact=True) is not None for t in nuevos)
         for atras in sentidos:
             if frame == (1 if atras else n):
@@ -325,6 +347,108 @@ def resolver(clip, focal_px, refinar_focal=True, distorsion=False, keyframes=Non
     return dict(error_px=round(rec.average_error, 3), camaras=len(rec.cameras),
                 focal_px=round(tr.camera.focal_length_pixels, 1), con_bundle=sum(t.has_bundle for t in tr.tracks),
                 k=[round(tr.camera.k1, 5), round(tr.camera.k2, 5), round(tr.camera.k3, 5)])
+
+
+def ocho_puntos(x1, x2):
+    """F de rango 2 (x2ᵀ F x1 = 0) por el 8 puntos normalizado de Hartley; x1, x2 homogéneas (n, 3) en px."""
+    def norm(x):
+        c = x[:, :2].mean(0)
+        s = math.sqrt(2) / max(np.mean(np.linalg.norm(x[:, :2] - c, axis=1)), 1e-9)
+        return np.array([[s, 0, -s * c[0]], [0, s, -s * c[1]], [0, 0, 1]])
+    T1, T2 = norm(x1), norm(x2)
+    a, b = x1 @ T1.T, x2 @ T2.T
+    F = np.linalg.svd(np.einsum("ni,nj->nij", b, a).reshape(len(a), 9))[2][-1].reshape(3, 3)
+    U, S, Vt = np.linalg.svd(F)
+    return T2.T @ (U @ np.diag([S[0], S[1], 0]) @ Vt) @ T1
+
+
+def sampson(F, x1, x2):
+    """Distancia de Sampson (px) de cada par a la geometría epipolar F."""
+    f1, f2 = x1 @ F.T, x2 @ F
+    den = f1[:, 0] ** 2 + f1[:, 1] ** 2 + f2[:, 0] ** 2 + f2[:, 1] ** 2
+    return np.abs(np.sum(x2 * f1, 1)) / np.sqrt(np.maximum(den, 1e-30))
+
+
+def filtro_epipolar(clip, A, B, w, h, iters=2000, semilla=0):
+    """--filtro-epipolar, antes del solve 1. libmv arranca la reconstrucción con un 8 puntos por mínimos cuadrados
+    sobre TODAS las pistas comunes a los keyframes A y B, sin RANSAC. Con poco paralaje (calle, 1-30: mediana 0,5°)
+    unas pocas pistas atípicas desvían la traslación inicial decenas de grados, y que el bundle se recupere o caiga
+    en otra solución depende de la entrada (2026-12-01-solve-estable). Aquí: F por LMedS (8 puntos sobre muestras de
+    8; gana la de menor mediana de la distancia de Sampson al cuadrado), F de nuevo con sus inliers, sigma robusto
+    de Rousseeuw, 1,4826 (1 + 5/(n - 7)) sqrt(mediana), y se borran las pistas a más de 2,5 sigma de esa F."""
+    tr = clip.tracking
+    pistas, p = [], []
+    for t in tr.tracks:
+        ma, mb = t.markers.find_frame(A, exact=True), t.markers.find_frame(B, exact=True)
+        if ma is None or mb is None or ma.mute or mb.mute:
+            continue
+        pistas.append(t)
+        p.append([ma.co[0] * w, ma.co[1] * h, mb.co[0] * w, mb.co[1] * h])
+    n = len(p)
+    if n < 16:
+        return dict(pistas=n, borradas=0, nota="menos de 16 pistas comunes: sin filtro")
+    p = np.array(p)
+    x1, x2 = np.c_[p[:, :2], np.ones(n)], np.c_[p[:, 2:], np.ones(n)]
+    rng = np.random.default_rng(semilla)
+    mejor = None
+    for _ in range(iters):
+        idx = rng.choice(n, 8, replace=False)
+        med = float(np.median(sampson(ocho_puntos(x1[idx], x2[idx]), x1, x2) ** 2))
+        if mejor is None or med < mejor[0]:
+            mejor = (med, idx)
+    F = ocho_puntos(x1[mejor[1]], x2[mejor[1]])
+    sigma = 1.4826 * (1 + 5 / (n - 7)) * math.sqrt(mejor[0])
+    dentro = sampson(F, x1, x2) <= 2.5 * sigma
+    F = ocho_puntos(x1[dentro], x2[dentro])
+    d = sampson(F, x1, x2)
+    sigma = 1.4826 * (1 + 5 / (n - 7)) * float(np.median(d))  # median(d) = sqrt(median(d²))
+    fuera = d > 2.5 * sigma
+    bpy.ops.clip.select_all(action="DESELECT")
+    for t, f in zip(pistas, fuera):
+        t.select = bool(f)
+    nombres = [t.name for t, f in zip(pistas, fuera) if f]
+    if nombres:
+        bpy.ops.clip.delete_track()
+    return dict(pistas=n, borradas=len(nombres), sigma_px=round(sigma, 4), umbral_px=round(2.5 * sigma, 4),
+                distancia_max_px=round(float(d.max()), 3), nombres=nombres)
+
+
+def errores_marcas(clip, w, h):
+    """--silenciar-marcas: error de reproyección (px) de cada marca no silenciada de las pistas con bundle, con las
+    cámaras reconstruidas (como libmv: proyección pinhole sin distorsión). Devuelve [(pista, marca, error)] y la mayor
+    diferencia entre la media por pista y su average_error de libmv, que comprueba la proyección."""
+    tc = clip.tracking.camera
+    f = tc.focal_length_pixels
+    cx, cy = tc.principal_point_pixels
+    inv = {c.frame: c.matrix.inverted() for c in clip.tracking.objects.active.reconstruction.cameras}
+    filas, dif = [], 0.0
+    for t in clip.tracking.tracks:
+        if not t.has_bundle:
+            continue
+        X = Vector(t.bundle)
+        propias = []
+        for m in t.markers:
+            if m.mute or m.frame not in inv:
+                continue
+            q = inv[m.frame] @ X  # la cámara mira hacia -Z
+            e = math.hypot(cx + f * q.x / -q.z - m.co[0] * w, cy + f * q.y / -q.z - m.co[1] * h)
+            propias.append((t, m, e))
+        if propias:
+            dif = max(dif, abs(sum(x[2] for x in propias) / len(propias) - t.average_error))
+            filas += propias
+    return filas, dif
+
+
+def estado_pistas(clip, n):
+    """--diagnostico: cada pista con su bundle, su error medio (px), sus marcas no silenciadas en 1..n y su detección."""
+    filas = []
+    for t in clip.tracking.tracks:
+        fr = [m.frame for m in t.markers if not m.mute and 1 <= m.frame <= n]
+        filas.append(dict(nombre=t.name, bundle=bool(t.has_bundle),
+                          error_px=round(t.average_error, 4) if t.has_bundle else None,
+                          marcas=len(fr), desde=min(fr) if fr else None, hasta=max(fr) if fr else None,
+                          det=DETECCION.get(t.name)))
+    return filas
 
 
 def camara_escena(sc, clip, w, h):
@@ -695,12 +819,26 @@ def main():
     with contexto_clip(clip):
         info["s_tracking"] = trackear(clip, sc, a, n)
         t = time.time()
+        if a.filtro_epipolar:
+            if not a.keyframes:
+                fallar(a, info, "--filtro-epipolar necesita --keyframes A B")
+            info["filtro_epipolar"] = filtro_epipolar(clip, *a.keyframes, w, h)
+            print(f"filtro epipolar {a.keyframes}: {info['filtro_epipolar']}", flush=True)
         try:
             info["solve_1"] = resolver(clip, a.focal, not a.focal_fija, a.distorsion, a.keyframes)
         except RuntimeError as e:
             fallar(a, info, f"solve 1 falló: {str(e).strip().splitlines()[0]}")
         print(f"solve 1: {info['solve_1']}", flush=True)
-        if a.error_limpieza > 0:
+        diag = {} if a.diagnostico else None
+
+        def anotar(clave):
+            if diag is not None:  # se reescribe tras cada solve, para que quede aunque falle el siguiente
+                diag[clave] = estado_pistas(clip, n)
+                with open(os.path.join(a.salida, "diagnostico.json"), "w", encoding="utf-8") as fh:
+                    json.dump(diag, fh, ensure_ascii=False)
+
+        anotar("solve_1")
+        if a.limpieza == "una" and a.error_limpieza > 0:
             sc.frame_current = 1
             bpy.ops.clip.select_all(action="SELECT")
             bpy.ops.clip.clean_tracks(frames=10, error=a.error_limpieza, action="DELETE_TRACK")
@@ -710,6 +848,53 @@ def main():
             except RuntimeError as e:
                 fallar(a, info, f"solve 2 falló: {str(e).strip().splitlines()[0]}")
             print(f"solve 2 (tras limpiar): {info['solve_2']}", flush=True)
+            anotar("solve_2")
+        elif a.limpieza == "iterativa":
+            for r in range(2, a.limpieza_rondas + 2):
+                err = np.array([tk.average_error for tk in clip.tracking.tracks if tk.has_bundle])
+                med = float(np.median(err))
+                mad = float(np.median(np.abs(err - med)))
+                umbral = max(med + a.limpieza_k * 1.4826 * mad, a.error_limpieza)
+                malas = int((err > umbral).sum())
+                print(f"limpieza {r - 1}: error por pista mediana {med:.3f} px, MAD {mad:.3f}, umbral {umbral:.3f} px, "
+                      f"{malas} pistas por encima", flush=True)
+                if malas == 0:
+                    break
+                sc.frame_current = 1
+                bpy.ops.clip.select_all(action="SELECT")
+                bpy.ops.clip.clean_tracks(frames=10, error=umbral, action="DELETE_TRACK")
+                try:
+                    info[f"solve_{r}"] = resolver(clip, clip.tracking.camera.focal_length_pixels, not a.focal_fija,
+                                                  a.distorsion, a.keyframes)
+                except RuntimeError as e:
+                    fallar(a, info, f"solve {r} falló: {str(e).strip().splitlines()[0]}")
+                info[f"solve_{r}"]["umbral_px"] = round(umbral, 4)
+                print(f"solve {r} (tras limpiar): {info[f'solve_{r}']}", flush=True)
+                anotar(f"solve_{r}")
+        if a.silenciar_marcas:
+            r0 = max(int(k.split("_")[1]) for k in info if k.startswith("solve_"))
+            for r in range(r0 + 1, r0 + a.limpieza_rondas + 1):
+                filas, dif = errores_marcas(clip, w, h)
+                err = np.array([x[2] for x in filas])
+                med = float(np.median(err))
+                mad = float(np.median(np.abs(err - med)))
+                umbral = max(med + a.limpieza_k * 1.4826 * mad, a.error_limpieza)
+                malas = [x for x in filas if x[2] > umbral]
+                print(f"marcas {r - r0}: {len(err)} marcas, error mediana {med:.3f} px, MAD {mad:.3f}, umbral "
+                      f"{umbral:.3f} px, {len(malas)} por encima en {len({x[0].name for x in malas})} pistas (máx "
+                      f"{err.max():.2f} px); comprobación contra average_error: {dif:.4f} px", flush=True)
+                if not malas:
+                    break
+                for _, m, _ in malas:
+                    m.mute = True
+                try:
+                    info[f"solve_{r}"] = resolver(clip, clip.tracking.camera.focal_length_pixels, not a.focal_fija,
+                                                  a.distorsion, a.keyframes)
+                except RuntimeError as e:
+                    fallar(a, info, f"solve {r} falló: {str(e).strip().splitlines()[0]}")
+                info[f"solve_{r}"].update(umbral_marcas_px=round(umbral, 4), marcas_silenciadas=len(malas))
+                print(f"solve {r} (tras silenciar marcas): {info[f'solve_{r}']}", flush=True)
+                anotar(f"solve_{r}")
         info["s_solve"] = round(time.time() - t, 1)
         if a.piso:
             t = time.time()

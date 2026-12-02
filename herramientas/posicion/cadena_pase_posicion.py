@@ -51,9 +51,11 @@ PY = "D:/drifting-video/sam2/.venv/Scripts/python.exe"
 COLMAP = "D:/drifting-video/colmap/4.2.1/bin/colmap.exe"
 CANDADO = "D:/drifting-video/gpu.lock"
 
-# Solve de la calle (2026-11-29-pase-de-posicion/LEEME.md, "Comandos"). --cuadros se agrega aparte.
+# Solve de la calle (2026-11-29-pase-de-posicion/LEEME.md, "Comandos") + las opciones de robustez de T50
+# (2026-12-01-solve-estable/LEEME.md). --cuadros se agrega aparte.
 ARGS_SOLVE = ("--focal 1000 --focal-fija --error-limpieza 2 --keyframes 1 30 --detectar-cada 20 "
-              "--umbral-deteccion 0.1 --distancia-minima 40 --planos 4 --superficie plano")
+              "--umbral-deteccion 0.1 --distancia-minima 40 --planos 4 --superficie plano "
+              "--filtro-epipolar --limpieza iterativa --silenciar-marcas")
 # patch_match de 2026-11-29-pase-de-posicion-colmap (correr_pm.sh).
 ARGS_PM = ["--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1",
            "--PatchMatchStereo.min_triangulation_angle", "0.5",
