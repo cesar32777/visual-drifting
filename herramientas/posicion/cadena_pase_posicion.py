@@ -195,14 +195,14 @@ class Candado:
                     continue
                 if not avisado:
                     self.log(f"  GPU ocupada ({CANDADO} existe" + (f", lo tiene {quien}" if quien else "")
-                             + f"): reintento cada 20 s, hasta {self.plazo / 60:.0f} min")
+                             + f"): reintento cada 20 s, hasta {self.plazo / 60:g} min")
                     avisado = True
                 if time.time() - t0 > self.plazo:
                     try:
-                        edad = f"{(time.time() - os.stat(CANDADO).st_mtime) / 60:.0f} min"
+                        edad = f"{(time.time() - os.stat(CANDADO).st_mtime) / 60:.1f} min"
                     except OSError:
                         edad = "?"
-                    msg = (f"GPU ocupada más de {self.plazo / 60:.0f} min: {CANDADO} lo tiene "
+                    msg = (f"GPU ocupada más de {self.plazo / 60:g} min: {CANDADO} lo tiene "
                            + (quien or "un proceso que no dejó su nombre") + f" y existe desde hace {edad}. "
                            "Si ya no corre nada en la GPU, bórralo (rmdir) y vuelve a correr la cadena: reanuda.")
                     self.log("  " + msg)
