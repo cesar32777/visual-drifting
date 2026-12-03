@@ -15,6 +15,16 @@ VDA_REPO = Path(r"D:\drifting-video\Video-Depth-Anything")
 VENV_PYTHON = VDA_REPO / ".venv" / "Scripts" / "python.exe"
 VENV_PYTHONW = VDA_REPO / ".venv" / "Scripts" / "pythonw.exe"
 
+# Pase de posición desde la app (ADR 0011, T41): la cadena corre con el venv de SAM 2, Blender y COLMAP, y deja su
+# trabajo (solve, denso, malla y el pase: varios GB por clip) en PASES_DIR/<id del item>. Fuera del item, para que
+# la biblioteca siga liviana; meta.json del item apunta ahí con rutas absolutas.
+PASES_DIR = Path(r"D:\drifting-video\pases")
+CADENA_PASE = REPO_ROOT / "herramientas" / "posicion" / "cadena_pase_posicion.py"
+SAM2_PYTHON = Path(r"D:\drifting-video\sam2\.venv\Scripts\python.exe")
+BLENDER_EXE = Path(r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe")
+COLMAP_EXE = Path(r"D:\drifting-video\colmap\4.2.1\bin\colmap.exe")
+GPU_LOCK = Path(r"D:\drifting-video\gpu.lock")
+
 CHECKPOINTS = {
     "vits": VDA_REPO / "checkpoints" / "video_depth_anything_vits.pth",
     "vitb": VDA_REPO / "checkpoints" / "video_depth_anything_vitb.pth",

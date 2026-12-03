@@ -151,6 +151,8 @@ let plainVideoSize = { w: 0, h: 0 };
 let saveTimer = null;
 let pendingSaveItemId = null;
 let pollTimer = null;
+let paseInfo = null;            // estado del pase de posición del item (Api.get_pase_info), solo en videos
+let jobRunningNow = false;
 let currentRenderOpenPath = '';
 let renderOverlayActive = false;
 
@@ -1423,6 +1425,87 @@ function renderModelControls(jobRunning) {
   calcBtn.disabled = jobRunning;
   renderBtn.disabled = jobRunning || !isReady;
   $('importBtn').disabled = jobRunning;
+  renderPaseControls(jobRunning);
+}
+
+// ---------------------------------------------------------------- Pase de posición desde la app (ADR 0011, T41)
+// La app corre herramientas/posicion/cadena_pase_posicion.py (app/pase_worker.py) y registra el pase en meta.json;
+// al terminar, el item se relee y la vista previa dibuja la malla sin reiniciar.
+async function refreshPaseInfo() {
+  const item = currentItem;
+  if (!api() || !item || item.kind !== 'video') {
+    paseInfo = null;
+    renderPaseControls(jobRunningNow);
+    return;
+  }
+  try {
+    const info = await api().get_pase_info(item.id);
+    if (currentItem !== item) return;
+    paseInfo = info;
+  } catch (err) {
+    console.error('Error leyendo el estado del pase:', err);
+    paseInfo = null;
+  }
+  renderPaseControls(jobRunningNow);
+}
+
+function renderPaseControls(jobRunning) {
+  jobRunningNow = jobRunning;
+  const section = $('paseSection');
+  const isVideo = Boolean(currentItem && currentItem.kind === 'video');
+  section.classList.toggle('hidden', !isVideo);
+  if (!isVideo) return;
+  const badge = $('paseBadge');
+  const info = $('paseInfo');
+  const btn = $('paseBtn');
+  const p = paseInfo;
+  btn.disabled = jobRunning || !p;
+  if (!p) {
+    badge.className = 'badge pending';
+    badge.textContent = '...';
+    info.textContent = '';
+    btn.textContent = 'Generar pase de posición';
+    return;
+  }
+  const corte = p.interrumpido
+    ? ` La última corrida se cortó${p.ultimo_paso ? ` en «${p.ultimo_paso}»` : ''} con ${p.hechos} de ${p.total || '?'} pasos hechos.`
+    : '';
+  if (p.registrado) {
+    badge.className = 'badge ready';
+    badge.textContent = 'Listo';
+    info.textContent = `Pase en ${p.dir}.${corte}`;
+    btn.textContent = p.interrumpido ? 'Reanudar regeneración' : 'Regenerar desde cero';
+  } else if (p.error) {
+    badge.className = 'badge error';
+    badge.textContent = 'Incompleto';
+    info.textContent = `${p.error}.${corte}`;
+    btn.textContent = p.interrumpido ? 'Reanudar pase de posición' : 'Generar pase de posición';
+  } else if (p.interrumpido) {
+    badge.className = 'badge pending';
+    badge.textContent = 'Interrumpido';
+    info.textContent = `${corte.trim()} Al reanudar no se rehace lo hecho.`;
+    btn.textContent = 'Reanudar pase de posición';
+  } else {
+    badge.className = 'badge pending';
+    badge.textContent = 'Sin pase';
+    info.textContent = `Reconstruye la escena (solve, COLMAP y Blender) para que Geometry quede pegada a ella. `
+      + `Unos 25 min con la GPU libre; ocupa varios GB en ${p.salida}.`;
+    btn.textContent = 'Generar pase de posición';
+  }
+}
+
+function renderPaseSteps(steps, terminado = false) {
+  const ol = $('paseSteps');
+  ol.innerHTML = '';
+  for (const s of steps || []) {
+    const li = document.createElement('li');
+    // Con el trabajo ya terminado (cancelado o con error), el paso que corría quedó cortado, no sigue corriendo.
+    const cortado = terminado && s.state === 'running';
+    li.className = cortado ? 'cut' : (s.state || 'pending');
+    const secs = s.seconds != null ? ` ${s.seconds < 60 ? `${Math.round(s.seconds)} s` : `${(s.seconds / 60).toFixed(1)} min`}` : '';
+    li.textContent = `${s.name}${s.state === 'skipped' ? ' (al día)' : cortado ? ' (cortado)' : secs}`;
+    ol.appendChild(li);
+  }
 }
 
 function renderRendersList() {
@@ -1591,7 +1674,9 @@ async function selectItem(itemId, { keepOverlay = false } = {}) {
   applyItemSettingsToUi(currentItem);
   renderLibraryList();
   renderWarnings();
-  renderModelControls(false);
+  paseInfo = null;
+  renderModelControls(jobRunningNow);
+  refreshPaseInfo();
   renderRendersList();
   await loadItemPreview();
 }
@@ -1629,28 +1714,28 @@ function closeRenderOverlay() {
 }
 
 // ---------------------------------------------------------------- Jobs & polling
-function updateJobUi(job) {
-  const depthBox = $('depthJobBox');
-  const renderBox = $('renderJobBox');
+const JOB_BOXES = { depth: 'depth', render: 'render', pase: 'pase' };
 
+function updateJobUi(job) {
   if (!job || !job.kind) {
-    depthBox.classList.add('hidden');
-    renderBox.classList.add('hidden');
+    for (const k of Object.values(JOB_BOXES)) $(`${k}JobBox`).classList.add('hidden');
     renderModelControls(false);
     return;
   }
 
-  const isDepth = job.kind === 'depth';
-  const box = isDepth ? depthBox : renderBox;
-  const otherBox = isDepth ? renderBox : depthBox;
-  const msgEl = $(isDepth ? 'depthJobMsg' : 'renderJobMsg');
-  const pctEl = $(isDepth ? 'depthJobPct' : 'renderJobPct');
-  const barEl = $(isDepth ? 'depthBar' : 'renderBar');
-  const etaEl = $(isDepth ? 'depthEta' : 'renderEta');
-  const cancelBtn = $(isDepth ? 'cancelDepthBtn' : 'cancelRenderBtn');
+  const k = JOB_BOXES[job.kind] || 'render';
+  const box = $(`${k}JobBox`);
+  const msgEl = $(`${k}JobMsg`);
+  const pctEl = $(`${k}JobPct`);
+  const barEl = $(`${k}Bar`);
+  const etaEl = $(`${k}Eta`);
+  const cancelBtn = $(`cancel${k[0].toUpperCase()}${k.slice(1)}Btn`);
 
-  otherBox.classList.add('hidden');
+  for (const other of Object.values(JOB_BOXES)) {
+    if (other !== k) $(`${other}JobBox`).classList.add('hidden');
+  }
   box.classList.remove('hidden');
+  if (k === 'pase') renderPaseSteps(job.steps, !job.active);
   box.classList.toggle('error', Boolean(job.error));
 
   const pct = Math.max(0, Math.min(100, Number(job.percent) || 0));
@@ -1699,6 +1784,7 @@ function startPollingJob() {
 async function handleJobFinished(job) {
   if (!job || job.error || job.cancelled || !job.done) {
     renderModelControls(false);
+    if (job && job.kind === 'pase') await refreshPaseInfo();
     return;
   }
 
@@ -1723,6 +1809,10 @@ async function handleJobFinished(job) {
   renderRendersList();
 
   if (job.kind === 'depth') {
+    await loadItemPreview();
+  } else if (job.kind === 'pase') {
+    // El pase quedó en meta.json: la vista previa lo toma al recargar el item, sin reiniciar la app.
+    await refreshPaseInfo();
     await loadItemPreview();
   } else if (job.kind === 'render') {
     const res = job.result || {};
@@ -1801,8 +1891,27 @@ function bindUiEvents() {
     startPollingJob();
   });
 
+  $('paseBtn').addEventListener('click', async () => {
+    if (!api() || !currentItem || currentItem.kind !== 'video') return;
+    await flushSettingsSave();
+    // Con el pase ya registrado y la última corrida completa, el botón rehace todo; si no, la cadena reanuda.
+    const rehacerTodo = Boolean(paseInfo && paseInfo.registrado && !paseInfo.interrumpido);
+    const res = await api().start_pase(currentItem.id, rehacerTodo);
+    if (!res || !res.ok) {
+      updateJobUi({
+        kind: 'pase',
+        active: false,
+        error: (res && res.error) || 'No se pudo iniciar el pase de posición.',
+      });
+      return;
+    }
+    updateJobUi(res.job);
+    startPollingJob();
+  });
+
   $('cancelDepthBtn').addEventListener('click', () => api() && api().cancel_job());
   $('cancelRenderBtn').addEventListener('click', () => api() && api().cancel_job());
+  $('cancelPaseBtn').addEventListener('click', () => api() && api().cancel_job());
 
   $('cInvert').addEventListener('change', () => scheduleSettingsSave());
   $('rSel').addEventListener('change', layout);

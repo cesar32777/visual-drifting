@@ -43,6 +43,30 @@
       </div>
     </section>
 
+    <section class="section hidden" id="paseSection">
+      <h2>Pase de posición</h2>
+      <div class="row">
+        <label>
+          <span>Geometry pegada a la escena</span>
+          <span id="paseBadge" class="badge pending">Sin pase</span>
+        </label>
+      </div>
+      <p id="paseInfo" class="caption"></p>
+      <button type="button" id="paseBtn" class="btn alt">Generar pase de posición</button>
+      <div id="paseJobBox" class="job-box hidden">
+        <div class="job-top">
+          <span id="paseJobMsg" class="job-msg"></span>
+          <span id="paseJobPct" class="job-pct">0%</span>
+        </div>
+        <div class="meter"><div id="paseBar"></div></div>
+        <ol id="paseSteps" class="pase-steps"></ol>
+        <div class="job-foot">
+          <span id="paseEta" class="job-eta"></span>
+          <button type="button" id="cancelPaseBtn" class="btn-mini danger hidden">Cancelar</button>
+        </div>
+      </div>
+    </section>
+
     <section class="section">
       <div class="fx-section-head">
         <h2>Efectos</h2>

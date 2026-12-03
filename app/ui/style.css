@@ -413,6 +413,75 @@ h2 {
   line-height: 1.4;
 }
 
+/* Pase de posición (ADR 0011, T41) */
+.badge.error {
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+}
+
+#paseInfo {
+  overflow-wrap: anywhere;
+}
+
+#paseJobBox .job-msg {
+  white-space: normal;
+}
+
+.pase-steps {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px 8px;
+  font-size: 10.5px;
+  color: #6b7280;
+  font-variant-numeric: tabular-nums;
+}
+
+.pase-steps li::before {
+  display: inline-block;
+  width: 1.1em;
+  content: "·";
+}
+
+.pase-steps li.running {
+  color: #fbbf24;
+}
+
+.pase-steps li.running::before {
+  content: "▸";
+}
+
+.pase-steps li.done,
+.pase-steps li.skipped {
+  color: #6ee7b7;
+}
+
+.pase-steps li.done::before {
+  content: "✓";
+}
+
+.pase-steps li.skipped::before {
+  content: "↷";
+}
+
+.pase-steps li.failed {
+  color: #fca5a5;
+}
+
+.pase-steps li.failed::before {
+  content: "✕";
+}
+
+.pase-steps li.cut {
+  color: #fbbf24;
+}
+
+.pase-steps li.cut::before {
+  content: "‖";
+}
+
 .renders-list {
   display: flex;
   flex-direction: column;

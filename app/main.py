@@ -12,6 +12,7 @@ from urllib.parse import unquote
 import webview
 
 from app import library
+from app import pase_worker
 from app.config import (
     MODEL_LABELS,
     REPO_ROOT,
@@ -77,6 +78,9 @@ def _empty_job_state() -> dict:
         "cancelled": False,
         "error": None,
         "result": None,
+        "steps": [],
+        "gpu_wait": False,
+        "salida": None,
     }
 
 
@@ -216,7 +220,50 @@ class Api:
         ]
         return self._start_worker(kind="render", item_id=item_id, model=model, cmd=cmd)
 
-    def _start_worker(self, *, kind: str, item_id: str, model: str, cmd: list[str]) -> dict:
+    def get_pase_info(self, item_id: str) -> dict:
+        """Estado del pase de posición del item (ADR 0011): registrado o no, y si la última corrida quedó a medias."""
+        item_dir = library._validate_item_id(item_id)
+        meta = library.load_meta(item_dir)
+        if meta.get("kind") != "video":
+            return {"video": False}
+        from app import config
+
+        return {"video": True, **pase_worker.estado_pase(item_dir, meta, config.PASES_DIR / item_id)}
+
+    def start_pase(self, item_id: str, rehacer_todo: bool = False) -> dict:
+        """Corre la cadena del pase de posición (T41) en PASES_DIR/<item>; al terminar queda registrada en meta.json."""
+        item_dir = _resolve_in_videos(item_id)
+        if item_dir is None or not (item_dir / "meta.json").is_file():
+            return {"ok": False, "error": "Elemento no encontrado en la biblioteca."}
+        if library.load_meta(item_dir).get("kind") != "video":
+            return {"ok": False, "error": "El pase de posición solo existe para videos."}
+        from app import config  # en tiempo de llamada: las rutas de las herramientas se leen al lanzar
+
+        salida = config.PASES_DIR / item_id
+        cmd = [
+            str(VENV_PYTHON),
+            "-u",
+            "-m",
+            "app.pase_worker",
+            "--item-dir",
+            str(item_dir),
+            "--salida",
+            str(salida),
+            "--cadena",
+            str(config.CADENA_PASE),
+            "--python",
+            str(config.SAM2_PYTHON),
+            "--blender",
+            str(config.BLENDER_EXE),
+            "--colmap",
+            str(config.COLMAP_EXE),
+        ]
+        if rehacer_todo:
+            cmd.append("--rehacer-todo")
+        return self._start_worker(kind="pase", item_id=item_id, model=None, cmd=cmd, salida=str(salida))
+
+    def _start_worker(self, *, kind: str, item_id: str, model: str | None, cmd: list[str],
+                      salida: str | None = None) -> dict:
         with self._lock:
             if self._job["active"] or (self._proc is not None and self._proc.poll() is None):
                 return {"ok": False, "error": "Ya hay un proceso en ejecución."}
@@ -235,6 +282,9 @@ class Api:
                 "cancelled": False,
                 "error": None,
                 "result": None,
+                "steps": [],
+                "gpu_wait": False,
+                "salida": salida,
             }
 
             env = os.environ.copy()
@@ -346,6 +396,9 @@ class Api:
                 if event.get("message") is not None:
                     self._job["message"] = str(event["message"])
                 self._job["eta_s"] = event.get("eta_s")
+                if isinstance(event.get("steps"), list):
+                    self._job["steps"] = event["steps"]
+                self._job["gpu_wait"] = bool(event.get("gpu_wait"))
             elif etype == "done":
                 self._job["done"] = True
                 self._job["percent"] = 100.0
@@ -359,7 +412,9 @@ class Api:
 
     def get_job_status(self) -> dict:
         with self._lock:
-            return dict(self._job)
+            job = dict(self._job)
+            job["steps"] = [dict(s) for s in self._job.get("steps") or []]
+            return job
 
     def cancel_job(self) -> dict:
         with self._lock:
@@ -370,11 +425,15 @@ class Api:
                 reader = self._reader_thread
             else:
                 reader = None
+            salida_pase = self._job.get("salida") if self._job.get("kind") == "pase" else None
 
         if proc is not None and proc.poll() is None:
             _terminate_process_tree(proc)
             if reader is not None and reader.is_alive():
                 reader.join(timeout=3.0)
+            # taskkill /F no deja correr el finally de la cadena: si murió con el candado de GPU tomado, se suelta.
+            if salida_pase and pase_worker.soltar_candado_huerfano(Path(salida_pase)):
+                logger.info("Candado de GPU soltado tras cancelar el pase de %s", salida_pase)
 
         return {"ok": True}
 
