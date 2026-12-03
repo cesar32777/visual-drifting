@@ -40,7 +40,7 @@ Los planos trackeados del pase UV ([0006](0006-blender-entrega-pase-uv.md), [000
   - `rellenar_huecos.py` hace un Laplace en 1/z con la superficie de alrededor. Pone esos puntos en la nube y rehace Poisson, la limpieza, el recorte, el suavizado y el render.
   - El suavizado del cierre usa el sigma y el kappa que la malla sin cierre infirió (17,5 px en la calle con el solve de T50), porque el relleno liso alarga la autocorrelación (inferido daría 19,5).
   - `malla_relleno.py` y `relleno_vda.py` llevan la profundidad VDA del item (la que genera la app) a la escala de la malla, como una malla fija en el mundo.
-  - El pase final deja `origen/` (0 malla, 64 cierre, 128 VDA fijo, 192 VDA por cuadro, 255 cielo). El cielo, VDA = 0, queda con alfa 0.
+  - El pase final deja `origen/` (0 malla, 64 cierre, 128 VDA fijo, 192 VDA por cuadro, 255 cielo). El cielo queda con alfa 0. Cielo es la meseta del mínimo de VDA en cada cuadro, si ocupa al menos el 0,5 % del cuadro. Casi siempre ese mínimo es 0, pero en la calle, cuadros 25–52, VDA le da al cielo un valor fijo de 0,015–0,104 y con «VDA = 0» se rellenaba de patrón. VDA también da 0 a lo muy lejano (la línea de árboles del fondo en el bosque de Pexels), que queda sin patrón igual que el cielo.
   - La escala del patrón (`ref`) sale solo de la malla, origen 0 y 64. Si no, el relleno lejano la bajaba y el patrón salía 4 % más denso. Sin `origen/`, el render no cambia byte a byte.
   - `--sin-relleno` deja la cadena de antes: mismas claves y comandos que main.
 
@@ -49,3 +49,4 @@ Los planos trackeados del pase UV ([0006](0006-blender-entrega-pase-uv.md), [000
   2. El p95 del residuo en el cierre del alero (diferencia pareada 0,36 px contra 0,23).
 
   Si el item no tiene profundidad VDA, la cadena se corta con un aviso. Detalle en `D:/drifting-video/pruebas/2026-12-01-cadena-completa/LEEME.md`.
+- **Candado de GPU con dueño y plazo, estampa sin la ruta del repo (2026-12-02):** la cadena anota quién tiene `gpu.lock` en `gpu.lock.dueno` (proceso, paso y hora). Espera como máximo `--espera-gpu` minutos (30 por defecto) y sale diciendo quién lo tiene; si el dueño anotado ya no existe, suelta el candado. Antes esperaba sin límite. La clave de cada paso ya no incluye la ruta del repo: correr la cadena desde `main` sobre una salida hecha desde un worktree ya no rehace todo (pasó el 2026-12-02 y costó 32 min). Las estampas viejas se convierten solas. Los scripts sueltos de las pruebas que hacen `mkdir gpu.lock` siguen sin dueño ni plazo.

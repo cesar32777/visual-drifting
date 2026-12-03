@@ -68,6 +68,8 @@ BLENDER = "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe"
 PY = "D:/drifting-video/sam2/.venv/Scripts/python.exe"
 COLMAP = "D:/drifting-video/colmap/4.2.1/bin/colmap.exe"
 CANDADO = "D:/drifting-video/gpu.lock"
+DUENO = CANDADO + ".dueno"  # quién tiene el candado; lo escribe la cadena. Un script que solo hace mkdir/rmdir no lo deja
+RAIZ = os.path.dirname(HERR).replace("\\", "/")  # el repo: en la clave de cada paso va como <repo>
 
 # Solve de la calle (2026-11-29-pase-de-posicion/LEEME.md, "Comandos") + las opciones de robustez de T50
 # (2026-12-01-solve-estable/LEEME.md). --cuadros se agrega aparte.
@@ -131,11 +133,49 @@ def hash_archivo(ruta):
     return hashlib.sha1(open(ruta, "rb").read()).hexdigest()
 
 
-class Candado:
-    """D:/drifting-video/gpu.lock: mkdir para tomarlo, rmdir para soltarlo."""
+def sin_raiz(cmd):
+    """El comando con la carpeta del repo cambiada por <repo>: correr la cadena desde otra copia del repo (un
+    worktree, otra máquina) no cambia la clave de los pasos si los scripts son los mismos."""
+    return [c.replace("\\", "/").replace(RAIZ, "<repo>") for c in cmd]
 
-    def __init__(self, log):
-        self.log, self.espera, self.tomado = log, 0.0, False
+
+def creado(ruta):
+    st = os.stat(ruta)
+    return getattr(st, "st_birthtime_ns", st.st_ctime_ns)
+
+
+def pid_vivo(pid):
+    """True si el proceso existe (Windows)."""
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    h = k.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ctypes.get_last_error() == 5  # acceso denegado: existe; cualquier otro error: no existe
+    codigo = ctypes.c_ulong()
+    k.GetExitCodeProcess(h, ctypes.byref(codigo))
+    k.CloseHandle(h)
+    return codigo.value == 259  # STILL_ACTIVE
+
+
+def dueno_del_candado():
+    """(texto, pid) de quien tiene el candado, o (None, None) si no dejó su nombre. El archivo solo vale si es de
+    este candado (misma hora de creación de la carpeta): un rmdir ajeno puede dejar uno viejo."""
+    try:
+        d = json.load(open(DUENO, encoding="utf-8"))
+        if d.get("creado") == creado(CANDADO):
+            return f"{d.get('quien')} (pid {d.get('pid')}, desde las {d.get('hora')})", d.get("pid")
+    except (OSError, ValueError):
+        pass
+    return None, None
+
+
+class Candado:
+    """D:/drifting-video/gpu.lock: mkdir para tomarlo, rmdir para soltarlo. Al tomarlo deja en gpu.lock.dueno quién
+    lo tiene. La espera tiene plazo: pasado, la cadena sale diciendo quién lo tiene (se reanuda al volver a correr).
+    Si el dueño anotado ya no existe, el candado es huérfano y se suelta."""
+
+    def __init__(self, log, quien="cadena_pase_posicion", plazo_s=1800.0):
+        self.log, self.espera, self.tomado, self.quien, self.plazo = log, 0.0, False, quien, plazo_s
 
     def __enter__(self):
         t0, avisado = time.time(), False
@@ -145,16 +185,44 @@ class Candado:
                 self.tomado = True
                 break
             except FileExistsError:
+                quien, pid = dueno_del_candado()
+                if pid is not None and not pid_vivo(pid):
+                    self.log(f"  candado GPU huérfano: lo tenía {quien} y ese proceso ya no existe; se suelta")
+                    try:
+                        os.rmdir(CANDADO)
+                    except OSError:
+                        pass
+                    continue
                 if not avisado:
-                    self.log(f"  GPU ocupada ({CANDADO} existe): reintento cada 20 s")
+                    self.log(f"  GPU ocupada ({CANDADO} existe" + (f", lo tiene {quien}" if quien else "")
+                             + f"): reintento cada 20 s, hasta {self.plazo / 60:.0f} min")
                     avisado = True
+                if time.time() - t0 > self.plazo:
+                    try:
+                        edad = f"{(time.time() - os.stat(CANDADO).st_mtime) / 60:.0f} min"
+                    except OSError:
+                        edad = "?"
+                    msg = (f"GPU ocupada más de {self.plazo / 60:.0f} min: {CANDADO} lo tiene "
+                           + (quien or "un proceso que no dejó su nombre") + f" y existe desde hace {edad}. "
+                           "Si ya no corre nada en la GPU, bórralo (rmdir) y vuelve a correr la cadena: reanuda.")
+                    self.log("  " + msg)
+                    raise SystemExit(msg)
                 time.sleep(20)
         self.espera = time.time() - t0
+        try:
+            json.dump(dict(quien=self.quien, pid=os.getpid(), hora=time.strftime("%H:%M:%S"), creado=creado(CANDADO)),
+                      open(DUENO, "w", encoding="utf-8"))
+        except OSError:
+            pass
         self.log(f"  candado GPU tomado (espera {self.espera:.0f} s)")
         return self
 
     def __exit__(self, *exc):
         if self.tomado:  # si se cortó mientras esperaba, el candado es de otro: no se toca
+            try:
+                os.unlink(DUENO)
+            except OSError:
+                pass
             os.rmdir(CANDADO)
             self.tomado = False
             self.log("  candado GPU soltado")
@@ -182,6 +250,8 @@ def main():
     ap.add_argument("--margen", type=float, default=0.05, help="recortar_espacio_libre.py")
     ap.add_argument("--votos", type=int, default=3, help="recortar_espacio_libre.py")
     ap.add_argument("--render-cpu", action="store_true", help="render_malla.py en CPU (sin candado)")
+    ap.add_argument("--espera-gpu", type=float, default=30.0,
+                    help="minutos que un paso espera el candado de GPU antes de salir con error (la cadena se reanuda)")
     ap.add_argument("--blender", default=BLENDER)
     ap.add_argument("--python", default=PY, help="venv de SAM 2 (numpy, OpenCV, torch)")
     ap.add_argument("--colmap", default=COLMAP)
@@ -371,11 +441,16 @@ def main():
             p["cmd"] = p["cmd"]()
         estampa = os.path.join(C, f"{nom}.json")
         previas = {q: firmas[q] for q in p.get("previos", [])}
-        clave = hashlib.sha1(json.dumps(dict(
-            cmd=p["cmd"], script=hash_archivo(p["script"]) if p.get("script") else None,
-            entradas=firma(p.get("entradas", [])), previas=previas)).encode()).hexdigest()
+        partes = dict(script=hash_archivo(p["script"]) if p.get("script") else None,
+                      entradas=firma(p.get("entradas", [])), previas=previas)
+        clave = hashlib.sha1(json.dumps(dict(cmd=sin_raiz(p["cmd"]), **partes)).encode()).hexdigest()
         viejo = json.load(open(estampa, encoding="utf-8")) if os.path.exists(estampa) else {}
         f_sal = firma(p["salidas"])
+        # Estampas de antes de sin_raiz (clave con la ruta del repo): si coinciden con esta copia del repo, valen
+        # y se pasan a la clave nueva.
+        if viejo and viejo.get("clave") == hashlib.sha1(json.dumps(dict(cmd=p["cmd"], **partes)).encode()).hexdigest():
+            viejo["clave"] = clave
+            json.dump(viejo, open(estampa, "w", encoding="utf-8"), indent=1)
         if nom not in a.rehacer and viejo.get("clave") == clave and f_sal is not None and viejo.get("salidas") == f_sal:
             firmas[nom] = f_sal
             log(f"[{i:02d}] {nom}: al día, se salta (hecho en {viejo.get('segundos')} s)")
@@ -391,7 +466,7 @@ def main():
             borrar(r)
         for r in p["salidas"]:
             os.makedirs(os.path.dirname(r), exist_ok=True)
-        candado = Candado(log) if p.get("gpu") else None
+        candado = Candado(log, f"cadena_pase_posicion, paso {nom}, salida {S}", a.espera_gpu * 60) if p.get("gpu") else None
         espera, t0 = 0.0, None
         try:
             if candado:

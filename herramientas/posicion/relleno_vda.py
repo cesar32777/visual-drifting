@@ -105,6 +105,16 @@ class Contexto:
     def d(self, t):
         return leer_z(os.path.join(self.vda, f"frame_{t:05d}.exr"))
 
+    @staticmethod
+    def d_cielo(d):
+        """Disparidad del cielo en un cuadro de VDA: la meseta del mínimo. Casi siempre es 0, pero en algunas
+        ventanas VDA le da al cielo un valor fijo mayor (calle, cuadros 25-52: 0,015-0,104) y con «d <= 0» el
+        relleno lo tomaba por hueco y lo llenaba de patrón. Solo es cielo si esa meseta ocupa al menos el 0,5 % del
+        cuadro: en un video sin cielo el mínimo es el punto más lejano de la escena (unos pocos píxeles) y no se
+        marca nada (devuelve -1: ningún píxel cumple d <= -1)."""
+        m = float(d.min()) + 1e-6
+        return m if (d <= m).mean() >= 0.005 else -1.0
+
     def zcam(self, t, X):
         q = (X - self.M[t][:3, 3]) @ self.M[t][:3, :3]
         return -q[..., 2]
@@ -114,13 +124,13 @@ class Contexto:
 
     def marcas(self, t, A, d):
         """(u, v, 1/z) de las pistas con marca en t fuera de la malla y fuera del cielo."""
-        out = []
+        out, dc = [], self.d_cielo(d)
         for i, X, mk in self.pistas:
             if t not in mk:
                 continue
             u, v = mk[t]
             iu, iv = int(u), int(v)
-            if not (0 <= iu < self.W and 0 <= iv < self.H) or A[iv, iu] >= 0.5 or d[iv, iu] <= 0:
+            if not (0 <= iu < self.W and 0 <= iv < self.H) or A[iv, iu] >= 0.5 or d[iv, iu] <= dc:
                 continue
             z = float(self.zcam(t, X))
             if z > 0:
@@ -260,7 +270,7 @@ def rellenar(ctx, t, umbral_salto, sigma_normal=4.0, hueco_extra=None, con_pista
     A = P[..., 3] >= 0.5
     if hueco_extra is not None:
         A = A & ~hueco_extra
-    cielo = d <= 0
+    cielo = d <= ctx.d_cielo(d)
     hueco = ~A & ~cielo
     Xm = P[..., :3].astype(np.float64) - ctx.dp
     zm = ctx.zcam(t, Xm)
