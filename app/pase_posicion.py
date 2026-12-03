@@ -14,7 +14,8 @@ gana el de posición.
 Normalización (fija por clip, así el patrón queda pegado al mundo):
   - Las posiciones y normales se llevan a los ejes de la cámara del cuadro 0, con la convención del shader
     (x a la derecha, y hacia abajo, z hacia adelante): el triplanar queda alineado con la pantalla del cuadro 0.
-  - Escala: P = (X - C0) * 1,2 * f / (H * ref), con ref = distancia mediana cámara-superficie del cuadro 0. Una
+  - Escala: P = (X - C0) * 1,2 * f / (H * ref), con ref = distancia mediana cámara-superficie del cuadro 0 (si el
+    pase trae origen/, solo sobre los píxeles de malla, origen 0 y 64, no sobre el relleno VDA). Una
     pared de frente a la distancia ref lleva 1,2 * u_geoScale celdas por alto de pantalla, como el escorzo de
     geoPos() con D = 0,5.
   - D (fase, tono y pulsación del patrón) = clamp(0,5 * ref / |X - C0|, 0, 1): la distancia a la cámara del
@@ -26,6 +27,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import cv2
 import Imath
 import numpy as np
 import OpenEXR
@@ -84,13 +86,22 @@ class PasePosicion:
         v = p0[..., 3] > 0.5
         if v.mean() < 0.01:
             raise ValueError("El pase de posición no cubre ni el 1 % del cuadro 0.")
+        # Con relleno (origen/ de relleno_vda.py), ref sale solo de la malla (origen 0 = malla, 64 = cierre de huecos):
+        # el relleno VDA es lo lejano y bajaría ref, y el patrón saldría más denso que sobre la malla sola.
+        self.ref_de = "cobertura"
+        og = carpeta / "origen" / "frame_00000.png"
+        if og.is_file():
+            o = cv2.imread(str(og), cv2.IMREAD_UNCHANGED)
+            m = v & ((o == 0) | (o == 64))
+            if m.any():
+                v, self.ref_de = m, "malla (origen 0 y 64)"
         dist = np.linalg.norm(p0[..., :3][v].astype(np.float64) - self.dp - self.C0, axis=1)
         self.ref = float(np.median(dist))
         self.escala = ESCALA_PANTALLA * self.f / (self.h * self.ref)
 
     def resumen(self) -> dict:
-        return {"dir": str(self.carpeta), "ref_distancia": round(self.ref, 4), "escala": round(self.escala, 6),
-                "focal_px": self.f, "tamano": [self.w, self.h]}
+        return {"dir": str(self.carpeta), "ref_distancia": round(self.ref, 4), "ref_de": self.ref_de,
+                "escala": round(self.escala, 6), "focal_px": self.f, "tamano": [self.w, self.h]}
 
     def texturas(self, t: int) -> tuple[np.ndarray, np.ndarray]:
         """(u_pos, u_posN) RGBA float32 del cuadro t; sin EXR, todo fuera de la cobertura."""

@@ -12,12 +12,30 @@ su malla de vista previa. Llama a los scripts de herramientas/ sin copiar su ló
    7. limpiar        Blender, limpiar_malla.py (tau 0,01, lambda 0,02)               -> malla/poisson_limpia.ply
    8. recorte        recortar_espacio_libre.py (margen 0,05, 3 votos)               -> malla/malla_recortada.ply
    9. suavizado      suavizar_malla.py --dispositivo cuda                  [GPU]     -> malla/malla_suave.ply
-  10. render         Blender, render_malla.py --suave --dispositivo GPU    [GPU]     -> pase/{posicion,normal,render.json}
-  11. vista_previa   Blender, malla_vista_previa.py                                 -> pase/vista_previa/
+  10. render         Blender, render_malla.py --suave --dispositivo GPU    [GPU]     -> pase_malla/ (con --sin-relleno, pase/)
+ Relleno (T52 + T53/T54, 2026-12-01-cadena-completa; --sin-relleno salta del 11 al 19):
+  11. huecos         rellenar_huecos.py: Laplace en 1/z en los huecos interiores    -> malla/fused_cierre.ply
+  12. poisson_cierre    colmap poisson_mesher sobre la nube con el cierre           -> malla/poisson_cierre.ply
+  13. limpiar_cierre    Blender, limpiar_malla.py (mismos parámetros que el 7)      -> malla/poisson_limpia_cierre.ply
+  14. recorte_cierre    recortar_espacio_libre.py (mismos que el 8)                 -> malla/malla_recortada_cierre.ply
+  15. suavizado_cierre  suavizar_malla.py con el sigma y kappa que el 9 infirió [GPU] -> malla/malla_suave_cierre.ply
+  16. render_cierre     Blender, render_malla.py                               [GPU] -> pase_cierre/
+  17. malla_relleno     malla_relleno.py (VDA del item, tol 0,5, inverso, largo 32)  -> malla/relleno_vda.ply
+  18. render_relleno    Blender, render_malla.py                               [GPU] -> pase_relleno_vda/
+  19. relleno_vda       relleno_vda.py --largo 32 --malla-relleno --pase-base pase_malla -> pase/ (+ relleno/, origen/)
+  20. vista_previa   Blender, malla_vista_previa.py                                 -> pase/vista_previa/
 
 Los parámetros por defecto son los de la variante r5v3 (2026-11-30-silueta-bordes) más el suavizado de T42
 (2026-11-30-suavizado-malla), y los del solve y el denso de la calle (2026-11-29-pase-de-posicion y
-2026-11-29-pase-de-posicion-colmap). --sin-suavizado salta el paso 9 y el render toma la malla recortada.
+2026-11-29-pase-de-posicion-colmap). --sin-suavizado salta los pasos 9 y 15, y el render toma la malla recortada.
+
+El relleno deja el pase que César aprobó en T54 (2026-12-01-pase-combinado): los huecos interiores se cierran con la
+superficie de alrededor y la malla se rehace (pasos 11-16), y lo lejano y lo cercano sin malla ni cielo salen de VDA
+fijo en el mundo (17-19). origen/frame_NNNNN.png dice de dónde sale cada píxel (0 malla, 64 cierre, 128 VDA fijo,
+192 VDA por cuadro, 255 cielo); app/pase_posicion.py toma la escala del patrón solo de 0 y 64. El paso 15 no infiere
+su sigma y kappa: el relleno de Laplace es liso y alarga la autocorrelación del ruido (en T52, 15,5 px / 0,02393 en
+vez de 14 / 0,02194, y el relieve se movía más), así que usa los que el paso 9 midió sobre la malla sin cierre. La
+profundidad VDA no se calcula aquí: se lee del item (depth_<--modelo-vda>/exr, la que genera la app) o de --vda.
 
 Reanudable: cada paso deja <salida>/cadena/<paso>.json con una clave (hash del script, sus argumentos y la firma
 de las salidas de los pasos de los que depende: tamaño y fecha de cada archivo) y la firma de sus propias salidas.
@@ -26,7 +44,7 @@ pasos siguientes se rehacen también. --rehacer <paso> fuerza uno. Log de cada p
 y tiempos en <salida>/cadena/tiempos.json (también la espera del candado, aparte).
 
 GPU: los pasos marcados toman el candado D:/drifting-video/gpu.lock (mkdir; si existe, reintenta cada 20 s) y lo
-sueltan al terminar, también si fallan. Los de CPU (Poisson, etc.) no lo toman.
+sueltan al terminar, también si fallan. Los de CPU (Poisson, el relleno, etc.) no lo toman.
 
     D:/drifting-video/sam2/.venv/Scripts/python.exe herramientas/posicion/cadena_pase_posicion.py \
         --item D:/drifting-video/pruebas/2026-11-28-pase-en-render/items/calle \
@@ -61,7 +79,12 @@ ARGS_PM = ["--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filte
            "--PatchMatchStereo.min_triangulation_angle", "0.5",
            "--PatchMatchStereo.filter_min_triangulation_angle", "1"]
 PASOS = ["solve", "exportar", "patch_match", "refinar", "fusion", "poisson", "limpiar", "recorte", "suavizado",
-         "render", "vista_previa"]
+         "render", "huecos", "poisson_cierre", "limpiar_cierre", "recorte_cierre", "suavizado_cierre", "render_cierre",
+         "malla_relleno", "render_relleno", "relleno_vda", "vista_previa"]
+PASOS_RELLENO = PASOS[PASOS.index("huecos"):PASOS.index("vista_previa")]
+# relleno VDA de T53/T54 (2026-12-01-relleno-vda, "Comandos")
+ARGS_MALLA_RELLENO = ["--tol", "0.5", "--inverso", "--largo", "32"]
+ARGS_RELLENO_VDA = ["--largo", "32"]
 
 
 def es_enlace(ruta):
@@ -143,6 +166,10 @@ def main():
     ap.add_argument("--item", required=True, help="carpeta del item (source.mp4 y meta.json)")
     ap.add_argument("--salida", required=True, help="carpeta de trabajo (fuera del repo); el pase queda en <salida>/pase")
     ap.add_argument("--sin-suavizado", action="store_true", help="salta suavizar_malla.py")
+    ap.add_argument("--sin-relleno", action="store_true",
+                    help="salta el cierre de huecos y el relleno VDA (pasos 11-19): la cadena de antes, pase en pase/")
+    ap.add_argument("--vda", help="carpeta de EXR de VDA (canal Z); por defecto la del item, depth_<modelo>/exr")
+    ap.add_argument("--modelo-vda", default="vitb", help="modelo de la profundidad del item (T53 usó vitb)")
     ap.add_argument("--rehacer", nargs="+", default=[], choices=PASOS, help="fuerza estos pasos aunque estén al día")
     ap.add_argument("--hasta", choices=PASOS, help="para después de este paso")
     ap.add_argument("--args-solve", default=ARGS_SOLVE, help="argumentos de pase_uv.py (los de la calle por defecto)")
@@ -181,6 +208,26 @@ def main():
     blender = [a.blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python"]
     pyz = [a.python, "-u"]
     malla_render = os.path.join(mal, "malla_recortada.ply" if a.sin_suavizado else "malla_suave.ply")
+    # con relleno, el render de la malla sin cierre va a pase_malla/ (lo leen huecos y relleno_vda) y pase/ es el final
+    pase_malla = pase if a.sin_relleno else os.path.join(S, "pase_malla")
+    pase_cierre, pase_rv = os.path.join(S, "pase_cierre"), os.path.join(S, "pase_relleno_vda")
+    mc = {k: os.path.join(mal, f"{k}_cierre.ply") for k in ("fused", "poisson", "poisson_limpia", "malla_recortada",
+                                                             "malla_suave")}
+    malla_render_cierre = mc["malla_recortada" if a.sin_suavizado else "malla_suave"]
+    malla_rv = os.path.join(mal, "relleno_vda.ply")
+    vda = None
+    if not a.sin_relleno:
+        dep = meta.get("depths", {}).get(a.modelo_vda, {})
+        vda = os.path.abspath(a.vda or os.path.join(item, dep.get("exr_dir", f"depth_{a.modelo_vda}/exr")))
+        if (not a.vda and not dep.get("ready")) or not os.path.isfile(os.path.join(vda, f"frame_{n - 1:05d}.exr")):
+            sys.exit(f"Falta la profundidad VDA ({vda}). Genérala en la app (modelo {a.modelo_vda}) o con\n"
+                     f"  D:/drifting-video/Video-Depth-Anything/.venv/Scripts/python.exe -m app.depth_worker "
+                     f"--item-dir {item} --model {a.modelo_vda}\no pasa --vda <carpeta de EXR>, o usa --sin-relleno.")
+
+    def args_suavizado_base():
+        # sigma y kappa que suavizar_malla.py infirió sobre la malla sin cierre (paso 9), para la malla con cierre
+        info = json.load(open(os.path.join(mal, "malla_suave.ply.json"), encoding="utf-8"))
+        return ["--sigma", repr(info["sigma_px"]), "--kappa", repr(info["kappa_por_px"])]
 
     def fusion_cfg():
         # 2026-11-29-malla-cuadros-clave, paso 0: fusion.cfg = las referencias de patch-match.cfg (líneas impares)
@@ -193,7 +240,17 @@ def main():
             borrar(os.path.join(st, d))
             os.makedirs(os.path.join(st, d))
 
-    # paso: (script o None, comando, entradas externas, pasos previos, salidas, a borrar antes, GPU, después)
+    def render(malla, salida, previos):
+        return dict(
+            script=os.path.join(AQUI, "render_malla.py"),
+            cmd=blender + [os.path.join(AQUI, "render_malla.py"), "--", "--malla", malla, "--solve", sol,
+                           "--salida", salida, "--suave", "--dispositivo", "CPU" if a.render_cpu else "GPU"],
+            gpu=not a.render_cpu, previos=previos, borrar=[salida],
+            salidas=[os.path.join(salida, "posicion"), os.path.join(salida, "normal"),
+                     os.path.join(salida, "render.json")])
+
+    # paso: (script o None, comando (o función que lo arma al llegar al paso), entradas externas, pasos previos,
+    # salidas, a borrar antes, GPU, después)
     pasos = {
         "solve": dict(
             script=os.path.join(HERR, "tracking", "pase_uv.py"),
@@ -247,27 +304,71 @@ def main():
                        "--solve", sol, "--salida", os.path.join(mal, "malla_suave.ply"), "--dispositivo", "cuda"],
             gpu=True, previos=["solve", "recorte"], borrar=[os.path.join(mal, "malla_suave.ply")],
             salidas=[os.path.join(mal, "malla_suave.ply")]),
-        "render": dict(
-            script=os.path.join(AQUI, "render_malla.py"),
-            cmd=blender + [os.path.join(AQUI, "render_malla.py"), "--", "--malla", malla_render, "--solve", sol,
-                           "--salida", pase, "--suave", "--dispositivo", "CPU" if a.render_cpu else "GPU"],
-            gpu=not a.render_cpu, previos=["solve", "recorte" if a.sin_suavizado else "suavizado"], borrar=[pase],
-            salidas=[os.path.join(pase, "posicion"), os.path.join(pase, "normal"), os.path.join(pase, "render.json")]),
+        "render": render(malla_render, pase_malla, ["solve", "recorte" if a.sin_suavizado else "suavizado"]),
+        "huecos": dict(
+            script=os.path.join(AQUI, "rellenar_huecos.py"),
+            cmd=pyz + [os.path.join(AQUI, "rellenar_huecos.py"), "--pase", pase_malla, "--denso", ref,
+                       "--nube", os.path.join(mal, "fused.ply"), "--salida", mc["fused"],
+                       "--mapas", os.path.join(mal, "huecos_mapas")],
+            previos=["refinar", "fusion", "render"], borrar=[mc["fused"], mc["fused"] + ".json",
+                                                             os.path.join(mal, "huecos_mapas")],
+            salidas=[mc["fused"], mc["fused"] + ".json"]),
+        "poisson_cierre": dict(
+            cmd=[a.colmap, "poisson_mesher", "--input_path", mc["fused"], "--output_path", mc["poisson"]],
+            previos=["huecos"], borrar=[mc["poisson"]], salidas=[mc["poisson"]]),
+        "limpiar_cierre": dict(
+            script=os.path.join(AQUI, "limpiar_malla.py"),
+            cmd=blender + [os.path.join(AQUI, "limpiar_malla.py"), "--", "--malla", mc["poisson"],
+                           "--nube", mc["fused"], "--solve", sol, "--salida", mc["poisson_limpia"]],
+            previos=["solve", "huecos", "poisson_cierre"], borrar=[mc["poisson_limpia"]],
+            salidas=[mc["poisson_limpia"]]),
+        "recorte_cierre": dict(
+            script=os.path.join(AQUI, "recortar_espacio_libre.py"),
+            cmd=pyz + [os.path.join(AQUI, "recortar_espacio_libre.py"), "--malla", mc["poisson_limpia"],
+                       "--denso", ref, "--salida", mc["malla_recortada"],
+                       "--margen", str(a.margen), "--votos", str(a.votos)],
+            previos=["refinar", "limpiar_cierre"], borrar=[mc["malla_recortada"]], salidas=[mc["malla_recortada"]]),
+        "suavizado_cierre": dict(
+            script=os.path.join(AQUI, "suavizar_malla.py"),
+            cmd=lambda: pyz + [os.path.join(AQUI, "suavizar_malla.py"), "--malla", mc["malla_recortada"],
+                               "--solve", sol, "--salida", mc["malla_suave"], "--dispositivo", "cuda"]
+            + args_suavizado_base(),
+            gpu=True, previos=["solve", "suavizado", "recorte_cierre"], borrar=[mc["malla_suave"]],
+            salidas=[mc["malla_suave"]]),
+        "render_cierre": render(malla_render_cierre, pase_cierre,
+                                ["solve", "recorte_cierre" if a.sin_suavizado else "suavizado_cierre"]),
+        "malla_relleno": dict(
+            script=os.path.join(AQUI, "malla_relleno.py"),
+            cmd=pyz + [os.path.join(AQUI, "malla_relleno.py"), "--pase", pase_cierre, "--vda", vda, "--solve", sol,
+                       "--salida", malla_rv] + ARGS_MALLA_RELLENO,
+            entradas=[vda], previos=["solve", "render_cierre"],
+            borrar=[malla_rv, os.path.splitext(malla_rv)[0] + ".json"],
+            salidas=[malla_rv, os.path.splitext(malla_rv)[0] + ".json"]),
+        "render_relleno": render(malla_rv, pase_rv, ["solve", "malla_relleno"]),
+        "relleno_vda": dict(
+            script=os.path.join(AQUI, "relleno_vda.py"),
+            cmd=pyz + [os.path.join(AQUI, "relleno_vda.py"), "--pase", pase_cierre, "--vda", vda, "--solve", sol,
+                       "--salida", pase, "--malla-relleno", pase_rv, "--pase-base", pase_malla] + ARGS_RELLENO_VDA,
+            entradas=[vda], previos=["solve", "render", "render_cierre", "render_relleno"], borrar=[pase],
+            salidas=[os.path.join(pase, x) for x in ("posicion", "normal", "relleno", "origen", "render.json")]),
         "vista_previa": dict(
             script=os.path.join(AQUI, "malla_vista_previa.py"),
             cmd=blender + [os.path.join(AQUI, "malla_vista_previa.py"), "--", "--pase", pase],
-            previos=["render"], borrar=[os.path.join(pase, "vista_previa")],
+            previos=["render" if a.sin_relleno else "relleno_vda"], borrar=[os.path.join(pase, "vista_previa")],
             salidas=[os.path.join(pase, "vista_previa")]),
     }
-    orden = [p for p in PASOS if not (a.sin_suavizado and p == "suavizado")]
+    orden = [p for p in PASOS if not (a.sin_suavizado and p in ("suavizado", "suavizado_cierre"))
+             and not (a.sin_relleno and p in PASOS_RELLENO)]
     if a.hasta:
         orden = orden[:orden.index(a.hasta) + 1]
 
     log(f"cadena: item {item} ({n} cuadros), salida {S}, referencias extra {refs}"
-        + (", sin suavizado" if a.sin_suavizado else ""))
+        + (", sin suavizado" if a.sin_suavizado else "") + (", sin relleno" if a.sin_relleno else f", VDA {vda}"))
     firmas, tiempos, t_total = {}, [], time.time()
     for i, nom in enumerate(orden, 1):
         p = pasos[nom]
+        if callable(p["cmd"]):
+            p["cmd"] = p["cmd"]()
         estampa = os.path.join(C, f"{nom}.json")
         previas = {q: firmas[q] for q in p.get("previos", [])}
         clave = hashlib.sha1(json.dumps(dict(
