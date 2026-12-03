@@ -241,8 +241,16 @@ float geoRosette(vec2 p, float petal) {
 // Bandas de celdas en espejo con anillos sobre el plano p0; ph desfasa los anillos. No usa derivadas
 // de pantalla, así se puede evaluar dentro de ramas (un plano por rama en el escorzo). cpp = celdas
 // de la capa 0 por píxel: una capa con celdas de pocos píxeles solo daría moaré y se apaga; con
-// cpp = 0 no se apaga ninguna. Devuelve x = bandas, y = tono.
-vec2 geoBands(vec2 p0, float t, float ph, float cpp) {
+// cpp = 0 no se apaga ninguna. Donde se apaga la capa 0 queda el tono del patrón sin las bandas: x e y
+// van hacia su promedio (GEO_F_MEDIO, GEO_TONO_MEDIO) en vez de a 0, así lo lejano se tiñe en vez de
+// quedar vacío o en franjas sueltas. Devuelve x = bandas, y = tono, z = cuánto se apagó (0 = nada).
+// Promedios medidos sobre el patrón de Detail 2 (pruebas/2026-12-02-tono-sin-bandas): bandas 0,39 y
+// tono 0,41. GEO_F_MEDIO da esas bandas (smoothstep(0.05, 0.45, 0.22) = 0,39) y GEO_TONO_MEDIO
+// compensa su término en el tinte (tono·1,6 + f·0,25 = 0,41·1,6).
+const float GEO_F_MEDIO = 0.22, GEO_TONO_MEDIO = 0.376;
+vec3 geoBands(vec2 p0, float t, float ph, float cpp) {
+  // con Detail 0 no hay patrón ni tono que dejar
+  float fade = u_geoDetail > 0.0 ? smoothstep(0.10, 0.25, cpp) : 0.0;
   // deformación lenta del plano: el patrón cambia de forma sin repetirse
   vec2 p = p0 + 0.10 * sin(p0.yx * 1.7 + t * vec2(0.9, 1.1));
   float f = 0.0, hue = 0.0, amp = 1.0, tot = 0.0, pw = 0.0;
@@ -265,7 +273,9 @@ vec2 geoBands(vec2 p0, float t, float ph, float cpp) {
     amp *= 0.6;
     cpp *= 2.3;
   }
-  return vec2(f / max(sqrt(pw), 1e-4), hue / max(tot, 1e-4));   // por energía: más capas no apagan el dibujo
+  // por energía: más capas no apagan el dibujo; con fade = 0 el mix devuelve el patrón tal cual
+  vec2 fh = vec2(f / max(sqrt(pw), 1e-4), hue / max(tot, 1e-4));
+  return vec3(mix(fh, vec2(GEO_F_MEDIO, GEO_TONO_MEDIO), fade), fade);
 }
 
 // Escorzo: la profundidad es disparidad relativa (1 = cerca) sin escala conocida. Se supone que el
@@ -311,7 +321,7 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
 
   float f = 0.0, hue = 0.0, crease = 0.0;
   if (u_geoHex < 1.0) {
-    vec2 fh;
+    vec3 fh;   // bandas, tono y cuánto se apagaron por moaré (ponderado por plano)
     if (posi) {
       // Pase de posición: el punto y su normal vienen del mundo, así el patrón queda pegado a la
       // superficie aunque la cámara se mueva. Suelo (xz), cara de frente (xy) o cara lateral (zy).
@@ -321,7 +331,7 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
       vec2 cS = GEO_ROT * P.zy + vec2(7.1, 5.9);
       vec3 cpp = vec3(length(fwidth(cS)), length(fwidth(cG)), length(fwidth(cF)));
       float ph = D * k * 1.5;
-      fh = vec2(0.0);
+      fh = vec3(0.0);
       if (wP.z > 0.0) fh += wP.z * geoBands(cF, t, ph, cpp.z);
       if (wP.y > 0.0) fh += wP.y * geoBands(cG, t, ph, cpp.y);
       if (wP.x > 0.0) fh += wP.x * geoBands(cS, t, ph, cpp.x);
@@ -353,14 +363,14 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
       // celdas por píxel de cada plano (fuera de las ramas: las derivadas no valen dentro)
       vec3 cpp = vec3(length(fwidth(cS)), length(fwidth(cG)), length(fwidth(cF)));
       float ph = D * k * 1.5;
-      fh = vec2(0.0);
+      fh = vec3(0.0);
       if (w.z > 0.0) fh += w.z * geoBands(cF, t, ph, cpp.z);
       if (w.y > 0.0) fh += w.y * geoBands(cG, t, ph, cpp.y);
       if (w.x > 0.0) fh += w.x * geoBands(cS, t, ph, cpp.x);
     }
     f = fh.x;
     hue = fh.y;
-    crease = 1.0 - smoothstep(0.0, 0.08, abs(f));           // pliegues entre las bandas
+    crease = (1.0 - smoothstep(0.0, 0.08, abs(f))) * (1.0 - fh.z);   // pliegues entre las bandas (no en el tono liso)
   }
   if (u_geoHex > 0.0) {
     // Tesela hexagonal de rosetas: plana a la pantalla y sin deformar, para que las celdas sean
