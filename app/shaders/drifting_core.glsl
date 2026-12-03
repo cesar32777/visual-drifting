@@ -278,6 +278,32 @@ vec3 geoBands(vec2 p0, float t, float ph, float cpp) {
   return vec3(mix(fh, vec2(GEO_F_MEDIO, GEO_TONO_MEDIO), fade), fade);
 }
 
+// Escorzo al revés: donde el plano se ve aplastado en una dirección (el suelo lejano, una fachada a
+// ras), el patrón se estira solo en esa dirección para que sus celdas vuelvan a caber en el píxel, y en
+// la otra queda a su tamaño. Por cada eje del plano sin girar (u) se elige la octava
+// k = log2(huella / GEO_LOD_T), de 0 a GEO_LOD_MAX, y se mezclan las dos octavas vecinas: no hay saltos.
+// Si no cabe en ninguna de las dos direcciones, el patrón crece en las dos; pasadas GEO_LOD_MAX octavas
+// queda el tono de geoBands. Escalas en potencias de 2: dentro de una octava el patrón sigue pegado
+// al mundo. c = coordenada de siempre (con k = 0 se usa tal cual), u = la misma sin GEO_ROT ni el
+// desplazamiento off, F = fwidth(u), cpp = length(fwidth(c)).
+const float GEO_LOD_T = 0.07, GEO_LOD_MAX = 4.0;
+vec3 geoBandsLod(vec2 c, vec2 u, vec2 off, vec2 F, float cpp, float t, float ph) {
+  vec2 kf = clamp(log2(max(F, vec2(1e-6)) / GEO_LOD_T), 0.0, GEO_LOD_MAX);
+  if (kf.x + kf.y <= 0.0) return geoBands(c, t, ph, cpp);
+  vec2 k0 = floor(kf), a = kf - k0;
+  float lf = max(length(F), 1e-6);
+  vec3 r = vec3(0.0);
+  for (int j = 0; j < 4; j++) {
+    vec2 d = vec2(float(j & 1), float(j >> 1));
+    vec2 wv = mix(1.0 - a, a, d);
+    float w = wv.x * wv.y;
+    if (w < 1e-3) continue;
+    vec2 S = exp2(-(k0 + d));
+    r += w * geoBands(GEO_ROT * (u * S) + off, t, ph, cpp * length(F * S) / lf);
+  }
+  return r;
+}
+
 // Escorzo: la profundidad es disparidad relativa (1 = cerca) sin escala conocida. Se supone que el
 // fondo (D = 0) tiene disparidad GEO_FAR respecto de lo cercano, así queda 3 veces más lejos (con
 // 0.15 el suelo se alargaba tanto que el patrón se volvía diminuto), y un campo vertical de unos
@@ -330,11 +356,12 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
       vec2 cG = GEO_ROT * P.xz + vec2(3.7, 1.3);
       vec2 cS = GEO_ROT * P.zy + vec2(7.1, 5.9);
       vec3 cpp = vec3(length(fwidth(cS)), length(fwidth(cG)), length(fwidth(cF)));
+      vec2 FF = fwidth(P.xy), FG = fwidth(P.xz), FS = fwidth(P.zy);   // huella por eje, para el escorzo al revés
       float ph = D * k * 1.5;
       fh = vec3(0.0);
-      if (wP.z > 0.0) fh += wP.z * geoBands(cF, t, ph, cpp.z);
-      if (wP.y > 0.0) fh += wP.y * geoBands(cG, t, ph, cpp.y);
-      if (wP.x > 0.0) fh += wP.x * geoBands(cS, t, ph, cpp.x);
+      if (wP.z > 0.0) fh += wP.z * geoBandsLod(cF, P.xy, vec2(0.0), FF, cpp.z, t, ph);
+      if (wP.y > 0.0) fh += wP.y * geoBandsLod(cG, P.xz, vec2(3.7, 1.3), FG, cpp.y, t, ph);
+      if (wP.x > 0.0) fh += wP.x * geoBandsLod(cS, P.zy, vec2(7.1, 5.9), FS, cpp.x, t, ph);
     } else if (plano || u_geoPersp <= 0.0) {
       // de frente a la pantalla (o en el plano del pase). En el plano las celdas se achican en las
       // paredes vistas de lado: con sus celdas por píxel geoBands apaga las capas finas (moaré).
@@ -362,11 +389,14 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
       vec2 cS = mix(p0, GEO_ROT * vec2(P.z * sign(dPx.z), P.y) + vec2(7.1, 5.9), u_geoPersp);
       // celdas por píxel de cada plano (fuera de las ramas: las derivadas no valen dentro)
       vec3 cpp = vec3(length(fwidth(cS)), length(fwidth(cG)), length(fwidth(cF)));
+      mat2 Ri = transpose(GEO_ROT);                         // coordenadas sin girar, para el escorzo al revés
+      vec2 uF = Ri * cF, uG = Ri * cG, uS = Ri * cS;
+      vec2 FF = fwidth(uF), FG = fwidth(uG), FS = fwidth(uS);
       float ph = D * k * 1.5;
       fh = vec3(0.0);
-      if (w.z > 0.0) fh += w.z * geoBands(cF, t, ph, cpp.z);
-      if (w.y > 0.0) fh += w.y * geoBands(cG, t, ph, cpp.y);
-      if (w.x > 0.0) fh += w.x * geoBands(cS, t, ph, cpp.x);
+      if (w.z > 0.0) fh += w.z * geoBandsLod(cF, uF, vec2(0.0), FF, cpp.z, t, ph);
+      if (w.y > 0.0) fh += w.y * geoBandsLod(cG, uG, vec2(0.0), FG, cpp.y, t, ph);
+      if (w.x > 0.0) fh += w.x * geoBandsLod(cS, uS, vec2(0.0), FS, cpp.x, t, ph);
     }
     f = fh.x;
     hue = fh.y;
