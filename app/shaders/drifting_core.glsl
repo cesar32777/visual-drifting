@@ -260,12 +260,12 @@ vec3 vaTex(vec2 uv, vec2 dx, vec2 dy, float R) {
 // Diffraction en uv: un halo con el espectro alrededor de lo brillante. Lo brillante se mide con la parte
 // blanca del color, min(r,g,b): una luz (un farol, el cielo) es casi blanca y un muro al sol no, aunque
 // tengan la misma luminancia. Se mira desenfocado a dos escalas, cada una en un mipmap con un disco
-// hexagonal (7 lecturas, casi gaussiano, así el halo sale redondo y sin esquinas): sigma de ~1/1,1 del ancho
+// circular (13 lecturas, casi gaussiano, así el halo sale redondo y sin esquinas): sigma de ~1/1,1 del ancho
 // pedido y la mitad. El umbral de cada escala es fijo y algo más bajo en la gruesa, porque promediar diluye
 // las luces chicas; bajarlo hacia el propio píxel (T64b) teñía los bordes de todo lo oscuro. El cociente de las dos escalas
-// da el tono (violeta pegado a lo brillante, dos órdenes de espectro hacia afuera) sin depender de cuán
+// da el tono (violeta pegado a lo brillante, un orden de espectro hacia afuera) sin depender de cuán
 // fuerte es lo brillante. Solo se tiñe donde lo de alrededor es más brillante que el propio píxel: el
-// interior parejo de una zona brillante y lo oscuro lejos de ella quedan sin color. 15 lecturas por fase.
+// interior parejo de una zona brillante y lo oscuro lejos de ella quedan sin color. 27 lecturas por fase.
 // Devuelve rgb = croma del espectro (sin luminancia) y a = cuánto se suma.
 vec3 dfSpectrum(float f) {   // f = 0 violeta ... 1 rojo
   return clamp(abs(fract(0.75 * (1.0 - f) + vec3(1.0, 0.6666667, 0.3333333)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
@@ -274,16 +274,17 @@ float dfLum(vec3 c) { return min(c.r, min(c.g, c.b)); }   // brillo de luz: la p
 float dfTap(vec2 p, float fl, float tL, float k) {   // brillo sobre el umbral tL en una lectura del mipmap
   return clamp((dfLum(textureLod(u_tex, muv(p), fl).rgb) - tL) * k, 0.0, 1.0);
 }
-// Desenfoque redondo del mipmap L: el centro y un hexágono a 0,75 texeles, girado a0, con peso casi gaussiano
-// (7 lecturas, sigma ~0,7·2^L px). La B-spline separable dejaba el halo de una luz chica cuadrado.
+// Desenfoque redondo del mipmap L: el centro y 12 lecturas en un círculo de 1 texel, girado a0, con peso casi
+// gaussiano (13 lecturas, sigma ~0,8·2^L px). La B-spline separable dejaba el halo de una luz chica cuadrado;
+// el hexágono de 0,75 texeles (T64d) lo dejaba angosto y granulado alrededor de un farol (T64e).
 float dfMask(vec2 uv, int L, float tL, float a0) {
-  vec2 e = 0.75 * exp2(float(L)) * u_texel;
+  vec2 e = exp2(float(L)) * u_texel;
   float fl = float(L), k = 1.0 / (0.5 - 0.5 * tL), ring = 0.0;
-  for (int i = 0; i < 6; i++) {
-    float a = a0 + 1.0471976 * float(i);
+  for (int i = 0; i < 12; i++) {
+    float a = a0 + 0.5235988 * float(i);
     ring += dfTap(uv + e * vec2(cos(a), sin(a)), fl, tL, k);
   }
-  return (dfTap(uv, fl, tL, k) + 0.6 * ring) / 4.6;
+  return (dfTap(uv, fl, tL, k) + 0.3 * ring) / 4.6;
 }
 vec4 dfColor(vec2 uv) {
   float wpx = 0.01 * u_dfWidth / u_texel.y;              // ancho en píxeles de la imagen
@@ -295,18 +296,19 @@ vec4 dfColor(vec2 uv) {
   // umbral fijo por escala, un poco más bajo en la gruesa: promediar diluye las luces chicas (un farol de
   // ~1 ancho de lado queda en ~0,88 de su brillo en el mip grueso) y así siguen pasando
   float t1 = 0.92 * th, t2 = 0.88 * th;
-  float M1 = dfMask(uv, L1, t1, 0.5235988), M2 = dfMask(uv, L2, t2, 0.0);
+  float M1 = dfMask(uv, L1, t1, 0.2617994), M2 = dfMask(uv, L2, t2, 0.0);
   // M1/M2 es 1 pegado a lo brillante y baja con la distancia, igual si lo brillante es fuerte o apenas pasa el
   // umbral (los dos desenfoques escalan con su fuerza): de ahí sale el tono, y el halo se apaga donde se acaba
   float rr = clamp(M1 / max(M2, 1e-3), 0.0, 4.0), r = min(rr, 1.0);   // rr > 1: pegado a lo brillante
   // solo donde lo de alrededor es más brillante que el propio píxel (con el mismo umbral que M2): una zona
   // pareja no se tiñe; si el píxel ya pasa el umbral, la diferencia pedida crece, así el grano de un cielo
   // apenas sobre el umbral no salpica. rr > 1 apaga el peso solo en el lado brillante (alrededor de una luz chica es normal).
+  // Un farol que apenas pasa el umbral deja M2 en ~0,01-0,02: el halo llega a pleno desde M2 = 0,006 (T64e; con 0,03 quedaba tenue).
   float own2 = clamp((lc - t2) / (0.5 - 0.5 * t2), 0.0, 1.0), own = clamp((lc - th) / (0.5 - 0.5 * th), 0.0, 1.0);
-  float w = smoothstep(0.0, 0.5, r) * (1.0 - smoothstep(1.0, 1.4, rr) * smoothstep(0.0, 0.3, own)) * (1.0 - smoothstep(2.0, 3.5, rr)) * (1.0 - 0.5 * c0) * smoothstep(0.15 * own2, 0.03 + 0.4 * own2, M2 - own2);
-  // dos órdenes hasta rr = 1; pegado a una luz chica (rr de 1 a 4) el tono sigue girando, más lento
+  float w = smoothstep(0.0, 0.5, r) * (1.0 - smoothstep(1.0, 1.4, rr) * smoothstep(0.0, 0.3, own)) * (1.0 - smoothstep(2.0, 3.5, rr)) * (1.0 - 0.5 * c0) * smoothstep(0.15 * own2, 0.006 + 0.4 * own2, M2 - own2);
+  // un orden en todo el halo (q de 0 a 2): con dos hasta rr = 1 (T64d) el tono daba 3 vueltas en los ~3 px del borde de un farol y se veía granulado
   float q = rr <= 1.0 ? rr * rr : 1.0 + 0.5 * log2(rr);
-  vec3 sp = dfSpectrum(fract(2.0 - 2.0 * q));
+  vec3 sp = dfSpectrum(fract(2.0 - 0.5 * q));
   return vec4(sp - luma(sp), clamp(1.6 * u_dfAmt * w, 0.0, 1.0));   // dfAmt 0,6 ya llega al croma pleno
 }
 // Suma el croma del espectro sin tocar la luminancia. En lo brillante el croma no se achica: si el espectro
