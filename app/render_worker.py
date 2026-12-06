@@ -261,6 +261,9 @@ def _configure_program_static(
     # Color shifting (ADR 0010)
     for key in ("csAmt", "csPeriod", "csZones", "csPhase"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))
+    # Color replacement
+    for key in ("crAmt", "crPal", "crKeep", "crCycles", "crCover", "crEpisode", "crCalm"):
+        _set_uniform(prog, f"u_{key}", float(settings[key]))
     # Environmental patterning
     for key in ("epAmt", "epScale", "epGrain", "epGray", "epEpisode", "epCalm"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))

@@ -45,6 +45,16 @@ uniform float u_csAmt;       // amplitud: grados de tono hacia cada lado (Loka: 
 uniform float u_csPeriod;    // ciclo: segundos de ida y vuelta (0 = quieto en su desvío)
 uniform float u_csZones;     // zonas: tamaño del campo de fase, en celdas a lo alto (0 = todo el cuadro en fase)
 uniform float u_csPhase;     // desfase entre zonas vecinas, en vueltas (0,5 = una sube mientras la otra baja)
+// Color replacement (wiki: Color replacement / Color tinting / Color depression): la luz del cuadro se
+// lleva a una paleta falsa de 5 colores y se mezcla con la imagen; cambio grande y sostenido, no una
+// oscilación como Color shifting. Va después de Color shifting y tiñe también los patrones. u_crAmt = 0 lo apaga.
+uniform float u_crAmt;       // intensidad: 0 = imagen, 1 = toda la paleta
+uniform float u_crPal;       // paleta: 0 falsa (josie 28:06), 1 neón verde (tom 2:02), 2 rojo, 3 lila, 4 gris (depresión)
+uniform float u_crKeep;      // conservar luz: 0 = la luz de la paleta, 1 = la luminancia original
+uniform float u_crCycles;    // ciclos: veces que se recorre la paleta de lo oscuro a lo claro (ida y vuelta)
+uniform float u_crCover;     // cobertura: fracción del cuadro teñida, por zonas grandes (1 = todo)
+uniform float u_crEpisode;   // duración del episodio, s (±20 % al azar)
+uniform float u_crCalm;      // calma entre episodios, s (0 = siempre activo)
 // Melting (ADR 0010): ola de desplazamiento en coordenadas de pantalla. u_mlAmt = 0 lo apaga.
 uniform float u_mlAmt;       // intensidad: amplitud en % del alto
 uniform float u_mlStripes;   // franjas de signo alterno a lo alto (medias ondas)
@@ -988,6 +998,61 @@ vec3 colorShift(vec3 c, vec2 q, float t) {
   return csSrgb(clamp(lin, 0.0, 1.0));
 }
 
+// Color replacement: 5 paletas de 5 colores (sRGB), de lo oscuro a lo claro. La falsa y la neón salen de
+// josie_063 y tom_013 (D:/drifting-video/pruebas/2026-12-06-color-replacement/).
+const vec3 CR_PAL[25] = vec3[25](
+  vec3(0.16, 0.10, 0.52), vec3(0.70, 0.16, 0.66), vec3(0.95, 0.45, 0.42), vec3(0.93, 0.85, 0.30), vec3(0.93, 0.84, 0.98),
+  vec3(0.02, 0.08, 0.04), vec3(0.03, 0.32, 0.09), vec3(0.05, 0.62, 0.15), vec3(0.28, 0.92, 0.24), vec3(0.80, 1.00, 0.72),
+  vec3(0.06, 0.00, 0.00), vec3(0.40, 0.03, 0.02), vec3(0.85, 0.12, 0.06), vec3(1.00, 0.50, 0.28), vec3(1.00, 0.88, 0.75),
+  vec3(0.06, 0.02, 0.16), vec3(0.29, 0.11, 0.54), vec3(0.62, 0.38, 0.88), vec3(0.87, 0.70, 1.00), vec3(0.97, 0.93, 1.00),
+  vec3(0.00, 0.00, 0.00), vec3(0.15, 0.15, 0.15), vec3(0.36, 0.36, 0.36), vec3(0.62, 0.62, 0.62), vec3(0.85, 0.85, 0.85));
+// Envolvente de los episodios: la misma forma que la del Flowing, con su propia semilla.
+float crEnvelope(float t) {
+  if (u_crEpisode <= 0.0 || u_crCalm <= 0.0) return 1.0;
+  float S = u_crEpisode + u_crCalm;
+  float i = floor(t / S), tau = t - i * S;
+  float E = min(u_crEpisode * (0.8 + 0.4 * hash(vec2(i, 19.0))), S);
+  float s = sin(3.1415927 * clamp(tau / E, 0.0, 1.0));
+  return tau < E ? s * s : 0.0;
+}
+// Peso del efecto en q: intensidad por episodio y, con cobertura < 1, solo en las zonas grandes que tocan
+// (ruido fijo sobre la imagen, como las zonas de Color shifting; el drifting lo arrastra).
+float crPeso(vec2 q, float t) {
+  float w = u_crAmt * crEnvelope(t);
+  if (u_crCover < 1.0) {
+    vec2 p = (muv(q) - 0.5) * vec2(u_aspect, 1.0);
+    float n = noised(p * 1.5 + vec2(53.1, 7.7), 0.0).x;            // ~±0,5
+    float th = 0.45 - 0.9 * u_crCover;
+    w *= smoothstep(th - 0.06, th + 0.06, n);
+  }
+  return w;
+}
+// La luz (raíz cúbica de Y, ~L de Oklab, estirada de 0,2–0,8 a 0–1: en la calle y la foto el 90 % de los
+// px cae en 0,25–0,72) más un poco del tono original (verde sube, rojo baja) elige el punto de la paleta;
+// con ciclos > 1 la paleta se recorre de ida y vuelta. Después se lleva la luminancia
+// Y del color de la paleta hacia la original según u_crKeep: escalando el RGB lineal y, si se pasa de 1,
+// aclarando hacia el blanco, así la Y queda exacta. Se mezcla en lineal: con u_crKeep = 1 la Y no cambia.
+vec3 colorReplace(vec3 c, float w) {
+  const vec3 CR_Y = vec3(0.2126, 0.7152, 0.0722);
+  vec3 l0 = csLin(c);
+  float Y0 = dot(l0, CR_Y);
+  float x = clamp((pow(Y0, 1.0 / 3.0) - 0.2) / 0.6 + 0.3 * (c.g - c.r), 0.0, 1.0) * max(u_crCycles, 1.0);
+  x = (1.0 - abs(mod(x, 2.0) - 1.0)) * 4.0;
+  int b = 5 * int(clamp(u_crPal + 0.5, 0.0, 4.0));
+  int i = int(min(floor(x), 3.0));
+  vec3 pal = csLin(mix(CR_PAL[b + i], CR_PAL[b + i + 1], x - float(i)));
+  float Yp = dot(pal, CR_Y);
+  float Yt = mix(Yp, Y0, u_crKeep);
+  vec3 o = pal * (Yt / max(Yp, 1e-5));
+  if (max(o.r, max(o.g, o.b)) > 1.0) {
+    vec3 pn = pal / max(max(pal.r, max(pal.g, pal.b)), 1e-5);
+    float Yn = dot(pn, CR_Y);
+    o = mix(pn, vec3(1.0), clamp((Yt - Yn) / max(1.0 - Yn, 1e-5), 0.0, 1.0));
+  }
+  if (Yp < 1e-5) o = vec3(Yt);   // paleta negra: gris de la luz pedida
+  return csSrgb(mix(l0, o, w));
+}
+
 void main() {
   if (u_view == 1) { outColor = vec4(vec3(depthAt(v_uv, 0.0)), 1.0); return; }
 
@@ -1089,6 +1154,17 @@ void main() {
     if (u_capa == 1) {
       sinA = colorShift(sinA, s + oA, t);
       sinB = colorShift(sinB, s + oB, t);
+    }
+  }
+  //    Color replacement: después de Color shifting, tiñe también Geometry y los motivos. Al fondo de la
+  //    capa se le aplica igual, así la capa sigue siendo solo Geometry.
+  if (u_crAmt > 0.0) {
+    float crA = crPeso(s + oA, t), crB = crPeso(s + oB, t);
+    colA = colorReplace(colA, crA);
+    colB = colorReplace(colB, crB);
+    if (u_capa == 1) {
+      sinA = colorReplace(sinA, crA);
+      sinB = colorReplace(sinB, crB);
     }
   }
   //    Diffraction (lente, ADR 0005): el color se aplica en cada fase, con y sin Geometry por igual, así la

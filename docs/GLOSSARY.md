@@ -90,6 +90,10 @@ _Avoid_: jeroglíficos, grabado, encaje fundido, Geometry (para este concepto)
 Variación sutil del tono de todo el cuadro que va y vuelve con el tiempo, distinta en zonas grandes del cuadro. Es un efecto textural.
 _Avoid_: cambio de color, hue shift, manchas
 
+**Color replacement**:
+La luz de la imagen se lleva a una paleta falsa de pocos colores (o a un solo tinte, o a gris), de forma grande y sostenida. Puede cubrir todo el cuadro o zonas grandes y aparecer a ratos. No oscila como el Color shifting. Incluye Color tinting y Color depression del wiki. Es un efecto textural.
+_Avoid_: reemplazo de color, paleta, tinte
+
 **Visual acuity suppression**:
 La vista pierde nitidez y detalle, entera o por zonas, como al mirar por un lente fuera de foco. Va después del visual drifting y no se derrite. El nombre es el de PsychonautWiki.
 _Avoid_: desenfoque radial, blur, viñeta

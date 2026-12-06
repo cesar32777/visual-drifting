@@ -34,6 +34,14 @@ const PARAMS = [
   ['csPeriod', 'Ciclo',    0, 10, 0.1,  0, 'Segundos que tarda el tono en ir y volver; 0 = quieto. Loka: 2,5.'],
   ['csZones',  'Zonas',    0, 6,  0.1,  0, 'Cuántas zonas de color caben a lo alto: más alto = manchas más chicas; 0 = todo el cuadro igual. Loka: 1,5.'],
   ['csPhase',  'Desfase',  0, 1,  0.01, 0, 'Cuánto se desfasan las zonas vecinas, en vueltas; 0,5 = una sube mientras la otra baja. Loka: 0,5.'],
+  // Color replacement: crAmt en 0 lo apaga
+  ['crAmt',     'Intensidad',    0, 1,  0.01, 0,   'Cuánto se lleva el color a la paleta: 1 = solo los colores de la paleta.'],
+  ['crPal',     'Paleta',        0, 4,  1,    0,   '0 = paleta falsa (magenta, azul, naranja); 1 = neón verde; 2 = rojo; 3 = lila; 4 = gris (colores apagados).'],
+  ['crKeep',    'Conservar luz', 0, 1,  0.01, 0.5, 'Cuánto respeta la luz de la imagen: 1 = misma luminancia, solo cambia el color; 0 = la luz de la paleta.'],
+  ['crCycles',  'Ciclos',        1, 4,  0.1,  1,   'Cuántas veces se recorre la paleta de lo oscuro a lo claro: más alto = colores más mezclados.'],
+  ['crCover',   'Cobertura',     0, 1,  0.01, 1,   'Qué parte del cuadro se tiñe, por zonas grandes; 1 = todo.'],
+  ['crEpisode', 'Episodio',      0, 20, 0.1,  0,   'Duración de cada aparición en s, con ±20 % de azar.'],
+  ['crCalm',    'Calma',         0, 30, 0.1,  0,   'Segundos con los colores normales entre apariciones; 0 = siempre teñido.'],
   // Melting (ADR 0010): mlAmt en 0 lo apaga
   ['mlAmt',     'Intensidad', 0,  3,  0.01, 0, 'Amplitud de la ola, en % del alto del cuadro. Loka: 1,2.'],
   ['mlStripes', 'Franjas',    0,  12, 0.1,  0, 'Cuántas franjas de signo alterno caben a lo alto. Loka: 4,5.'],
@@ -117,6 +125,19 @@ const EFFECTS = [
     presets: [
       // ADR 0010 y D:/drifting-video/pruebas/2026-11-28-referencia-lokavision/ANALISIS.md §4
       ['Loka', { csAmt: 15, csPeriod: 2.5, csZones: 1.5, csPhase: 0.5 }],
+    ],
+  },
+  {
+    id: 'cr', name: 'Color replacement', block: 'Textural', amp: 'crAmt', on: 'crOn', card: 'crCard',
+    main: ['crAmt', 'crPal', 'crKeep'],
+    adv: ['crCycles', 'crCover', 'crEpisode', 'crCalm'],
+    presets: [
+      // Referencias en D:/drifting-video/pruebas/2026-12-06-color-replacement/
+      ['Paleta falsa', { crAmt: 0.9, crPal: 0, crKeep: 0.5, crCycles: 2, crCover: 1, crEpisode: 0, crCalm: 0 }],
+      ['Neón verde', { crAmt: 0.85, crPal: 1, crKeep: 0.4, crCycles: 1, crCover: 1, crEpisode: 0, crCalm: 0 }],
+      ['Rojo a ratos', { crAmt: 0.85, crPal: 2, crKeep: 0.5, crCycles: 1, crCover: 1, crEpisode: 4, crCalm: 6 }],
+      ['Lila', { crAmt: 0.6, crPal: 3, crKeep: 0.8, crCycles: 1, crCover: 1, crEpisode: 0, crCalm: 0 }],
+      ['Gris', { crAmt: 0.8, crPal: 4, crKeep: 0.8, crCycles: 1, crCover: 1, crEpisode: 0, crCalm: 0 }],
     ],
   },
   {

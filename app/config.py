@@ -93,6 +93,14 @@ DEFAULT_SETTINGS = {
     "csPeriod": 0.0,
     "csZones": 0.0,
     "csPhase": 0.0,
+    # Color replacement: crAmt = 0 lo apaga
+    "crAmt": 0.0,
+    "crPal": 0.0,
+    "crKeep": 0.5,
+    "crCycles": 1.0,
+    "crCover": 1.0,
+    "crEpisode": 0.0,
+    "crCalm": 0.0,
     # Environmental patterning (epAmt = 0 lo apaga)
     "epAmt": 0.0,
     "epScale": 3.0,
@@ -127,6 +135,8 @@ DEFAULT_SETTINGS = {
     "geoCard": False,
     "csOn": True,
     "csCard": False,
+    "crOn": True,
+    "crCard": False,
     "epOn": True,
     "epCard": False,
     "mlOn": True,
@@ -137,7 +147,7 @@ DEFAULT_SETTINGS = {
 
 # Ojo de cada tarjeta -> intensidad de su efecto. Con el ojo cerrado el efecto no se dibuja, pero sus
 # valores se guardan en meta.json.
-EFFECT_SWITCHES = {"geoOn": "geoAmt", "epOn": "epAmt", "csOn": "csAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
+EFFECT_SWITCHES = {"geoOn": "geoAmt", "epOn": "epAmt", "csOn": "csAmt", "crOn": "crAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
 
 
 def effective_settings(settings: dict) -> dict:
