@@ -23,3 +23,4 @@ Hasta este ADR, Geometry se dibujaba después del drifting, encima de la imagen 
 
 - Los efectos texturales se calculan una vez por cada fase del flujo, no una vez por píxel. Costo sin medir.
 - Todo efecto nuevo declara en qué bloque vive.
+- Bloque de lente (2026-12-05): en lugar de aberración cromática y desenfoque radial, el tercer bloque lleva **Visual acuity suppression** y **Diffraction**, con el nombre y la definición de PsychonautWiki. Son efectos de la vista y no de cámara; siguen después del drifting y no se derriten. Motivos: el proyecto usa el vocabulario del wiki, y en la referencia de Loka se midió que no hay aberración cromática (desfase rojo–azul menor que 0,05 px). El wiki no dice en qué zonas se pierde la nitidez, si va y viene, ni si los espectros se mueven: eso se decide al construirlos. Ninguno de los dos está construido.

@@ -90,6 +90,14 @@ _Avoid_: jeroglíficos, grabado, encaje fundido, Geometry (para este concepto)
 Variación sutil del tono de todo el cuadro que va y vuelve con el tiempo, distinta en zonas grandes del cuadro. Es un efecto textural.
 _Avoid_: cambio de color, hue shift, manchas
 
+**Visual acuity suppression**:
+La vista pierde nitidez y detalle, entera o por zonas, como al mirar por un lente fuera de foco. Va después del visual drifting y no se derrite. El nombre es el de PsychonautWiki.
+_Avoid_: desenfoque radial, blur, viñeta
+
+**Diffraction**:
+Arcoíris y espectros de color que aparecen en las partes más brillantes de lo que se ve. Va después del visual drifting y no se derrite. El nombre es el de PsychonautWiki.
+_Avoid_: aberración cromática, franjas de color
+
 **Tracers**:
 Estelas que dejan detrás de sí los objetos que se mueven.
 _Avoid_: estelas, motion blur
@@ -97,14 +105,15 @@ _Avoid_: estelas, motion blur
 ### Pila de efectos
 
 **Pila de efectos**:
-El orden fijo en que el motor aplica los efectos: texturales (Geometry, colores, color shifting), luego visual drifting, luego lente (aberración cromática, desenfoque radial). Cada efecto se enciende y apaga por separado.
+El orden fijo en que el motor aplica los efectos: texturales (Geometry, Environmental patterning, colores, color shifting), luego visual drifting, luego lente (Visual acuity suppression, Diffraction). Cada efecto se enciende y apaga por separado.
 _Avoid_: capas, cadena, pipeline
 
 **Efecto textural**:
 Un efecto que se pega a las superficies de la imagen y que el visual drifting deforma.
 
 **Efecto de lente**:
-Un efecto de cámara que va después del visual drifting y no se derrite.
+Un efecto de la vista que va después del visual drifting y no se derrite: Visual acuity suppression y Diffraction. No es un defecto de la cámara.
+_Avoid_: efecto de cámara, aberración cromática, desenfoque radial
 
 ### Profundidad
 
