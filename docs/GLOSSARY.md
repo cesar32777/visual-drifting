@@ -198,10 +198,12 @@ _Avoid_: anclaje, tracking (para este concepto)
 **Pase UV**:
 Secuencia que Blender entrega por cuadro y que dice, por cada píxel, qué punto de cada plano trackeado (suelo, pared) se ve ahí. El motor dibuja Geometry con esas coordenadas para lograr escorzo y anclaje.
 _Avoid_: UV map, pase de vectores
+_Estado_: congelado (ADR 0011; no se extiende).
 
 **Plano trackeado**:
 Un plano (suelo, pared) colocado en la escena de Blender sobre la cámara reconstruida por tracking.
 _Avoid_: proxy, geometría proxy
+_Estado_: congelado (ADR 0011; no se extiende).
 
 **Reconstrucción densa**:
 La escena del clip convertida en un punto 3D por cada píxel, y no solo en unos planos, calculada sin trabajo manual.

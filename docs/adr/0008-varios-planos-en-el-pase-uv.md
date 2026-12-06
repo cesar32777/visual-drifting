@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: superseded by 0011
 ---
 
 # El pase UV admite varios planos y marca en cada píxel cuál de ellos se ve

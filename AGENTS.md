@@ -26,7 +26,26 @@ Repo `cesar32777/visual-drifting`, rama `main`.
 
 - **Lo pesado** (videos, EXR, renders, MP4, `.blend`) y los prompts van a `D:/drifting-video/pruebas/`, nunca al repo ni a Temp.
 - **Bajar un clip o un modelo nuevo requiere OK de César** (nombre, fuente y tamaño). Lo bajado se anota en `FUENTES.md`.
-- **Archivos grandes:** `app/ui/app.js` (~1300 líneas) y `app/render_worker.py` no se leen completos; usar `grep -n` y rangos. Los `LEEME.md` de las pruebas tampoco: `grep -n "^#" <LEEME.md>` para el índice y leer solo la sección que toque. No abrir EXR ni videos como texto.
+- **Archivos grandes:** no se leen completos; `grep -n` y rangos (tamaños medidos con `wc -l`, 2026-12-06). Ver «Archivos grandes» abajo.
+
+## Contexto bajo demanda
+- **Docs por sección:** `grep -n "^#" <doc>` para el índice y leer solo la sección que toque (`docs/GLOSSARY.md`, `LEEME.md` de las pruebas, handoffs). De `docs/adr/` se lee solo el ADR que toque, no todos.
+- **`.orchestrator/task.md`:** solo lo vigente (abierto, en curso, lote actual y notas de GPU/limpieza). Lo cerrado va a `docs/historial-tareas.md` y los planes cerrados a `docs/historial-planes.md`; se consultan con `grep -n "T<n>"`, no se leen completos.
+- **Handoffs:** el último de `docs/handoffs/`; los viejos están en `docs/historial/`.
+
+## Archivos grandes (no se leen completos)
+| Archivo | Líneas |
+|---|---|
+| `app/ui/app.js` | ~2187 |
+| `app/render_worker.py` | ~894 |
+| `app/shaders/drifting_core.glsl` | ~1388 |
+| `app/ui/style.css` | ~964 |
+| `herramientas/tracking/pase_uv.py` | ~1052 |
+| `docs/adr/0011-reconstruccion-densa-con-pase-de-posicion.md` | ~18 KB |
+| `docs/historial-tareas.md`, `docs/historial-planes.md` | historial, solo con `grep -n` |
+| `LEEME.md` de las pruebas en `D:` (hasta ~266 líneas) | `grep -n "^#"` y la sección que toque |
+
+No abrir EXR ni videos como texto.
 
 ## 3. Entorno y verificación
 No hay `python` en el PATH: siempre con la ruta completa.

@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Geometry se tiende sobre una reconstrucción densa con un pase de posición, no sobre planos

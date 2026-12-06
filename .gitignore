@@ -6,3 +6,6 @@ __pycache__/
 VisualDrifting.exe
 .claude/worktrees/
 .orchestrator/
+
+HANDOFF.md
+.claude/harness.*

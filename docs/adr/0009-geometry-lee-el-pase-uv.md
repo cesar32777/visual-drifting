@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: superseded by 0011
 ---
 
 # Geometry lee el pase UV dentro de los planos y la profundidad fuera de ellos

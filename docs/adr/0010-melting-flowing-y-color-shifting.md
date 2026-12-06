@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Melting y Flowing comparten un campo de ola en pantalla; el Color shifting tiñe todo el cuadro
