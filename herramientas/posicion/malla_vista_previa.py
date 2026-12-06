@@ -16,6 +16,9 @@ que calcula Blender, las mismas que interpola Cycles en render_malla.py --suave.
 --extra <ply> [...] une otras mallas del mismo mundo antes de reducir, por ejemplo malla/relleno_vda.ply de la cadena
 (el relleno VDA fijo al mundo, ~10 % del cuadro en la calle), para que la vista previa muestre también el fondo. Donde
 las dos mallas se pisan gana la más cercana (prueba de profundidad); el render final, en cambio, usa la del pase.
+
+--quitar <quitar_voxeles.npz> borra antes de reducir los triángulos con un vértice en los vóxeles que marcó
+quitar_malla_sobre_cielo.py (la malla sobre el cielo: cables y bordes engordados), como ese script los quita del pase.
 """
 import argparse
 import json
@@ -37,6 +40,7 @@ def main():
     ap.add_argument("--triangulos", type=int, default=1_000_000)
     ap.add_argument("--salida", help="por defecto <pase>/vista_previa")
     ap.add_argument("--extra", nargs="+", default=[], help="otras mallas PLY del mismo mundo que se unen antes de reducir")
+    ap.add_argument("--quitar", help="quitar_voxeles.npz de quitar_malla_sobre_cielo.py")
     a = ap.parse_args(argv)
     t0 = time.time()
     info = json.load(open(os.path.join(a.pase, "render.json"), encoding="utf-8"))
@@ -49,6 +53,18 @@ def main():
         Ve, Fe = malla_ply.leer(ruta)
         F = np.concatenate([F, Fe + len(V)])
         V = np.concatenate([V, malla_ply.xyz(Ve)])
+    quitados = 0
+    if a.quitar:
+        q = np.load(a.quitar)
+        K = np.floor(V / float(q["voxel"])).astype(np.int64)
+        C = q["claves"].astype(np.int64)
+        lo = np.minimum(K.min(0), C.min(0)) if len(C) else K.min(0)
+        ba = np.maximum(K.max(0), C.max(0) if len(C) else K.max(0)) - lo + 1
+        cod = lambda X: ((X[:, 0] - lo[0]) * ba[1] + (X[:, 1] - lo[1])) * ba[2] + (X[:, 2] - lo[2])
+        fuera = np.isin(cod(K), cod(C))
+        malo = fuera[F].any(1)
+        quitados = int(malo.sum())
+        F = F[~malo]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     me = bpy.data.meshes.new("malla")
     me.vertices.add(len(V))
@@ -91,7 +107,7 @@ def main():
         f.write(pos.tobytes())
         f.write(nrm.tobytes())
         f.write(idx.astype("<u4").tobytes())
-    res = dict(malla=info["malla"], extra=a.extra, vertices=nv, triangulos=nf, triangulos_origen=len(F), ratio=round(ratio, 6),
+    res = dict(malla=info["malla"], extra=a.extra, quitar=a.quitar, triangulos_quitados=quitados, vertices=nv, triangulos=nf, triangulos_origen=len(F), ratio=round(ratio, 6),
                formato="float32 pos (n,3) | float32 normal (n,3) | uint32 indices (m,3), little endian",
                bytes=os.path.getsize(os.path.join(salida, "malla.bin")),
                s_carga=round(t_carga, 1), s_reducir=round(t_reducir, 1), s_total=round(time.time() - t0, 1))

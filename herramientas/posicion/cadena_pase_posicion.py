@@ -13,7 +13,7 @@ su malla de vista previa. Llama a los scripts de herramientas/ sin copiar su ló
    8. recorte        recortar_espacio_libre.py (margen 0,05, 3 votos)               -> malla/malla_recortada.ply
    9. suavizado      suavizar_malla.py --dispositivo cuda                  [GPU]     -> malla/malla_suave.ply
   10. render         Blender, render_malla.py --suave --dispositivo GPU    [GPU]     -> pase_malla/ (con --sin-relleno, pase/)
- Relleno (T52 + T53/T54, 2026-12-01-cadena-completa; --sin-relleno salta del 11 al 19):
+ Relleno (T52 + T53/T54, 2026-12-01-cadena-completa; --sin-relleno salta del 11 al 20):
   11. huecos         rellenar_huecos.py: Laplace en 1/z en los huecos interiores    -> malla/fused_cierre.ply
   12. poisson_cierre    colmap poisson_mesher sobre la nube con el cierre           -> malla/poisson_cierre.ply
   13. limpiar_cierre    Blender, limpiar_malla.py (mismos parámetros que el 7)      -> malla/poisson_limpia_cierre.ply
@@ -22,8 +22,10 @@ su malla de vista previa. Llama a los scripts de herramientas/ sin copiar su ló
   16. render_cierre     Blender, render_malla.py                               [GPU] -> pase_cierre/
   17. malla_relleno     malla_relleno.py (VDA del item, tol 0,5, inverso, largo 32)  -> malla/relleno_vda.ply
   18. render_relleno    Blender, render_malla.py                               [GPU] -> pase_relleno_vda/
-  19. relleno_vda       relleno_vda.py --largo 32 --malla-relleno --pase-base pase_malla -> pase/ (+ relleno/, origen/)
-  20. vista_previa   Blender, malla_vista_previa.py                                 -> pase/vista_previa/
+  19. relleno_vda       relleno_vda.py --largo 32 --malla-relleno --pase-base pase_malla -> pase_relleno/ (+ relleno/, origen/)
+  20. cielo            quitar_malla_sobre_cielo.py: la malla que VDA ve como cielo (cables y bordes que
+                        patch-match engorda contra el cielo) pasa a cielo           -> pase/ (+ quitar_voxeles.npz)
+  21. vista_previa   Blender, malla_vista_previa.py --extra malla/relleno_vda.ply --quitar -> pase/vista_previa/
 
 Los parámetros por defecto son los de la variante r5v3 (2026-11-30-silueta-bordes) más el suavizado de T42
 (2026-11-30-suavizado-malla), y los del solve y el denso de la calle (2026-11-29-pase-de-posicion y
@@ -82,7 +84,7 @@ ARGS_PM = ["--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filte
            "--PatchMatchStereo.filter_min_triangulation_angle", "1"]
 PASOS = ["solve", "exportar", "patch_match", "refinar", "fusion", "poisson", "limpiar", "recorte", "suavizado",
          "render", "huecos", "poisson_cierre", "limpiar_cierre", "recorte_cierre", "suavizado_cierre", "render_cierre",
-         "malla_relleno", "render_relleno", "relleno_vda", "vista_previa"]
+         "malla_relleno", "render_relleno", "relleno_vda", "cielo", "vista_previa"]
 PASOS_RELLENO = PASOS[PASOS.index("huecos"):PASOS.index("vista_previa")]
 # relleno VDA de T53/T54 (2026-12-01-relleno-vda, "Comandos")
 ARGS_MALLA_RELLENO = ["--tol", "0.5", "--inverso", "--largo", "32"]
@@ -235,7 +237,7 @@ def main():
     ap.add_argument("--salida", required=True, help="carpeta de trabajo (fuera del repo); el pase queda en <salida>/pase")
     ap.add_argument("--sin-suavizado", action="store_true", help="salta suavizar_malla.py")
     ap.add_argument("--sin-relleno", action="store_true",
-                    help="salta el cierre de huecos y el relleno VDA (pasos 11-19): la cadena de antes, pase en pase/")
+                    help="salta el cierre de huecos y el relleno VDA (pasos 11-20): la cadena de antes, pase en pase/")
     ap.add_argument("--vda", help="carpeta de EXR de VDA (canal Z); por defecto la del item, depth_<modelo>/exr")
     ap.add_argument("--modelo-vda", default="vitb", help="modelo de la profundidad del item (T53 usó vitb)")
     ap.add_argument("--rehacer", nargs="+", default=[], choices=PASOS, help="fuerza estos pasos aunque estén al día")
@@ -281,6 +283,8 @@ def main():
     # con relleno, el render de la malla sin cierre va a pase_malla/ (lo leen huecos y relleno_vda) y pase/ es el final
     pase_malla = pase if a.sin_relleno else os.path.join(S, "pase_malla")
     pase_cierre, pase_rv = os.path.join(S, "pase_cierre"), os.path.join(S, "pase_relleno_vda")
+    # relleno_vda.py deja su pase en pase_relleno/ y el paso cielo deja el final en pase/
+    pase_relleno = os.path.join(S, "pase_relleno")
     mc = {k: os.path.join(mal, f"{k}_cierre.ply") for k in ("fused", "poisson", "poisson_limpia", "malla_recortada",
                                                              "malla_suave")}
     malla_render_cierre = mc["malla_recortada" if a.sin_suavizado else "malla_suave"]
@@ -418,13 +422,22 @@ def main():
         "relleno_vda": dict(
             script=os.path.join(AQUI, "relleno_vda.py"),
             cmd=pyz + [os.path.join(AQUI, "relleno_vda.py"), "--pase", pase_cierre, "--vda", vda, "--solve", sol,
-                       "--salida", pase, "--malla-relleno", pase_rv, "--pase-base", pase_malla] + ARGS_RELLENO_VDA,
-            entradas=[vda], previos=["solve", "render", "render_cierre", "render_relleno"], borrar=[pase],
-            salidas=[os.path.join(pase, x) for x in ("posicion", "normal", "relleno", "origen", "render.json")]),
+                       "--salida", pase_relleno, "--malla-relleno", pase_rv, "--pase-base", pase_malla] + ARGS_RELLENO_VDA,
+            entradas=[vda], previos=["solve", "render", "render_cierre", "render_relleno"], borrar=[pase_relleno],
+            salidas=[os.path.join(pase_relleno, x) for x in ("posicion", "normal", "relleno", "origen", "render.json")]),
+        "cielo": dict(
+            script=os.path.join(AQUI, "quitar_malla_sobre_cielo.py"),
+            cmd=pyz + [os.path.join(AQUI, "quitar_malla_sobre_cielo.py"), "--pase", pase_relleno, "--vda", vda,
+                       "--salida", pase],
+            entradas=[vda], previos=["relleno_vda"], borrar=[pase],
+            salidas=[os.path.join(pase, x) for x in ("posicion", "normal", "relleno", "origen", "render.json",
+                                                     "quitar_voxeles.npz")]),
         "vista_previa": dict(
             script=os.path.join(AQUI, "malla_vista_previa.py"),
-            cmd=blender + [os.path.join(AQUI, "malla_vista_previa.py"), "--", "--pase", pase],
-            previos=["render" if a.sin_relleno else "relleno_vda"], borrar=[os.path.join(pase, "vista_previa")],
+            cmd=blender + [os.path.join(AQUI, "malla_vista_previa.py"), "--", "--pase", pase]
+            + ([] if a.sin_relleno else ["--extra", malla_rv, "--quitar", os.path.join(pase, "quitar_voxeles.npz")]),
+            previos=["render"] if a.sin_relleno else ["cielo", "malla_relleno"],
+            borrar=[os.path.join(pase, "vista_previa")],
             salidas=[os.path.join(pase, "vista_previa")]),
     }
     orden = [p for p in PASOS if not (a.sin_suavizado and p in ("suavizado", "suavizado_cierre"))
