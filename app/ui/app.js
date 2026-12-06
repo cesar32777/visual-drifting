@@ -50,6 +50,14 @@ const PARAMS = [
   ['flTwistSpeed', 'Velocidad de giro', 0, 2,  0.01, 0, 'Vaivenes por segundo dentro de cada episodio. Loka: 0,25.'],
   ['flEpisode',    'Episodio',          0, 20, 0.1,  0, 'Duración de cada episodio en s, con ±20 % de azar. Loka: 4.'],
   ['flCalm',       'Calma',             0, 30, 0.1,  0, 'Segundos de calma entre episodios; 0 = siempre activo. Loka: 6.'],
+  // Visual acuity suppression (lente, ADR 0005): vaAmt en 0 lo apaga
+  ['vaAmt',     'Intensidad', 0, 3,  0.01, 0,   'Radio del desenfoque en el máximo del episodio, en % del alto del cuadro.'],
+  ['vaEpisode', 'Episodio',   0, 10, 0.1,  1,   'Duración de cada episodio en s, con ±20 % de azar. Loka: ~1.'],
+  ['vaCalm',    'Calma',      0, 60, 0.5,  0,   'Segundos nítidos entre episodios; 0 = siempre desenfocado.'],
+  // Diffraction (lente, ADR 0005): dfAmt en 0 lo apaga
+  ['dfAmt',     'Intensidad', 0, 1,  0.01, 0,   'Fuerza de los colores del espectro en lo brillante.'],
+  ['dfWidth',   'Ancho',      0.2, 5, 0.1, 1.5, 'Ancho del espectro alrededor de lo brillante, en % del alto.'],
+  ['dfThresh',  'Umbral',     0.3, 0.95, 0.01, 0.7, 'Luminancia desde la que algo cuenta como brillante: más alto = solo lo más brillante.'],
   // Geometry: geoAmt en 0 lo apaga
   ['geoAmt',    'Intensidad',          0, 1,  0.01, 0,   'Cuánto se ve el patrón sobre la imagen.'],
   ['geoScale',  'Densidad',            1, 40, 0.1,  3.5, 'Cuántas celdas caben: más alto = patrón más chico.'],
@@ -62,6 +70,13 @@ const PARAMS = [
   ['geoPersp',  'Escorzo',             0, 1,  0.01, 1,   'Acuesta el patrón en la perspectiva de cada superficie.'],
   ['geoHex',    'Tesela hexagonal',    0, 1,  0.01, 0,   'Cambia el mosaico de celdas en espejo por uno hexagonal.'],
   ['geoKal',    'Caleidoscopio',       0, 1,  0.01, 0,   'Refleja la textura de la imagen dentro de cada celda.'],
+  // Environmental patterning: epAmt en 0 lo apaga
+  ['epAmt',     'Intensidad', 0, 1,  0.01, 0,   'Cuánto se marcan los motivos en la textura de la superficie.'],
+  ['epScale',   'Densidad',   1, 12, 0.1,  3,   'Cuántos motivos caben: más alto = motivos más chicos.'],
+  ['epGrain',   'Grano',      0, 1,  0.01, 0.75, '0 = grabado liso; 1 = el motivo se arma con el grano del propio material.'],
+  ['epGray',    'Gris',       0, 1,  0.01, 0.4, 'Cuánto se agrisa la superficie bajo el motivo.'],
+  ['epEpisode', 'Episodio',   0, 20, 0.1,  0,   'Duración de cada aparición en s, con ±20 % de azar; cada una trae otros motivos.'],
+  ['epCalm',    'Calma',      0, 30, 0.1,  0,   'Segundos sin motivos entre apariciones; 0 = siempre visible.'],
 ];
 const PARAM_BY_KEY = Object.fromEntries(PARAMS.map((p) => [p[0], p]));
 
@@ -84,6 +99,15 @@ const EFFECTS = [
     presets: [
       ['Mosaico', GEO_BASE],
       ['Hexagonal', { ...GEO_BASE, geoHex: 0.6, geoKal: 0.5 }],
+    ],
+  },
+  {
+    id: 'ep', name: 'Environmental patterning', block: 'Textural', amp: 'epAmt', on: 'epOn', card: 'epCard',
+    main: ['epAmt', 'epScale', 'epGrain'],
+    adv: ['epGray', 'epEpisode', 'epCalm'],
+    presets: [
+      ['Grabado', { epAmt: 0.8, epScale: 3, epGrain: 0.75, epGray: 0.4, epEpisode: 0, epCalm: 0 }],
+      ['A ratos', { epAmt: 0.8, epScale: 3, epGrain: 0.75, epGray: 0.4, epEpisode: 6, epCalm: 5 }],
     ],
   },
   {
@@ -112,6 +136,23 @@ const EFFECTS = [
     adv: ['flTwistSpeed', 'flEpisode', 'flCalm'],
     presets: [
       ['Loka resurrection', { flAmt: 0.25, flScale: 0, flTwist: 0, flTwistSpeed: 0.25, flEpisode: 4, flCalm: 6 }],
+    ],
+  },
+  {
+    id: 'va', name: 'Visual acuity suppression', block: 'Lente', amp: 'vaAmt', on: 'vaOn', card: 'vaCard',
+    main: ['vaAmt', 'vaEpisode'],
+    adv: ['vaCalm'],
+    presets: [
+      ['A ratos', { vaAmt: 0.6, vaEpisode: 1, vaCalm: 8 }],
+      ['Siempre', { vaAmt: 0.3, vaEpisode: 1, vaCalm: 0 }],
+    ],
+  },
+  {
+    id: 'df', name: 'Diffraction', block: 'Lente', amp: 'dfAmt', on: 'dfOn', card: 'dfCard',
+    main: ['dfAmt', 'dfWidth'],
+    adv: ['dfThresh'],
+    presets: [
+      ['Moderada', { dfAmt: 0.5, dfWidth: 1.5, dfThresh: 0.7 }],
     ],
   },
 ];

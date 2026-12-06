@@ -61,6 +61,15 @@ uniform float u_flTwist;     // giro: 0 = infla y desinfla, 1 = remolinos
 uniform float u_flTwistSpeed;// velocidad de giro: vaivenes por s dentro del episodio (0 = uno por episodio)
 uniform float u_flEpisode;   // duración del episodio, s
 uniform float u_flCalm;      // calma entre episodios, s (0 = siempre activo)
+// Visual acuity suppression (bloque de lente, ADR 0005): todo el cuadro pierde nitidez, por episodios.
+// u_vaAmt = 0 lo apaga.
+uniform float u_vaAmt;       // radio del desenfoque en el máximo del episodio, en % del alto
+uniform float u_vaEpisode;   // duración del episodio, s (±20 % al azar)
+uniform float u_vaCalm;      // calma entre episodios, s (0 = siempre activo)
+// Diffraction (bloque de lente, ADR 0005): espectros de color en lo más brillante. u_dfAmt = 0 lo apaga.
+uniform float u_dfAmt;       // fuerza del color
+uniform float u_dfWidth;     // ancho del espectro alrededor de lo brillante, en % del alto
+uniform float u_dfThresh;    // luminancia desde la que algo cuenta como brillante (0..1)
 
 vec2 muv(vec2 u) { return 1.0 - abs(mod(u, 2.0) - 1.0); }
 
@@ -219,6 +228,71 @@ vec2 flowingAt(vec2 q, float t) {
   return 0.01 * u_flAmt * env * pulse * inside * d;
 }
 
+// ---------- Visual acuity suppression y Diffraction (bloque de lente, ADR 0005) ----------
+// Cuánto más grande que un píxel ve Geometry su huella: 1 = nítido. Lo fija main() antes de Geometry
+// con el radio del desenfoque, así el patrón pierde sus capas finas a la par que la imagen.
+float g_vaM = 1.0;
+
+// Envolvente de los episodios de Visual acuity suppression: la misma forma que la del Flowing, con su
+// propio azar.
+float vaEnvelope(float t) {
+  if (u_vaEpisode <= 0.0 || u_vaCalm <= 0.0) return 1.0;
+  float S = u_vaEpisode + u_vaCalm;
+  float i = floor(t / S), tau = t - i * S;
+  float E = min(u_vaEpisode * (0.8 + 0.4 * hash(vec2(i, 13.0))), S);
+  float s = sin(3.1415927 * clamp(tau / E, 0.0, 1.0));
+  return tau < E ? s * s : 0.0;
+}
+
+// Lente fuera de foco: disco de 12 muestras (espiral de Vogel) de radio R píxeles de pantalla, cada una
+// leída en el mipmap de la separación entre muestras, así no quedan huecos ni bloques del mipmap.
+vec3 vaTex(vec2 uv, vec2 dx, vec2 dy, float R) {
+  float sc = max(1.0, 0.6 * R);
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 12; i++) {
+    float r = R * sqrt((float(i) + 0.5) / 12.0), a = float(i) * 2.3999632;
+    vec2 o = r * vec2(cos(a), sin(a));
+    acc += textureGrad(u_tex, muv(uv + o.x * dx + o.y * dy), dx * sc, dy * sc).rgb;
+  }
+  return acc / 12.0;
+}
+
+// Diffraction en uv: un halo con el espectro alrededor de lo brillante. Lo brillante (luminancia sobre el
+// umbral) se dilata en 6 pasos hasta el ancho pedido (6 muestras en hexágono por paso, leídas en el mipmap
+// de su radio). Cada paso es un anillo con su longitud de onda, del azul pegado a lo brillante al rojo en
+// el borde de afuera, como un halo de difracción; los anillos de adentro son más finos para que el primero
+// no se coma el espectro. Devuelve rgb = croma del espectro (sin luminancia) y a = cuánto la toma el
+// píxel: dfAplica reemplaza el croma del píxel por ese, sin tocar su luminancia, así el arcoíris se ve
+// igual sobre un blanco con dominante (sumarlo la anulaba hacia el gris). Lo oscuro lejos de lo
+// brillante y el interior parejo de una zona brillante quedan sin color; donde lo brillante viene
+// salpicado (cielo entre hojas) los anillos se tocan y la zona entera se tiñe. No depende del borde del
+// cuadro.
+vec3 dfSpectrum(float f) {   // f = 0 violeta ... 1 rojo
+  return clamp(abs(fract(0.75 * (1.0 - f) + vec3(1.0, 0.6666667, 0.3333333)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+}
+vec4 dfColor(vec2 uv) {
+  float wpx = 0.01 * u_dfWidth / u_texel.y;              // ancho en píxeles de la imagen
+  float th = min(u_dfThresh, 0.95);
+  float c0 = smoothstep(th, 1.0, luma(textureLod(u_tex, muv(uv), 0.0).rgb));
+  float Dp = c0;                                         // dilatación del paso anterior
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 6; i++) {
+    float s = (float(i) + 1.0) / 6.0, r = wpx * (0.15 + 0.85 * s * s);   // anillos de adentro más finos
+    float L = log2(max(0.5 * r, 1.0));
+    float D = Dp;
+    for (int j = 0; j < 6; j++) {
+      float a = 1.0471976 * float(j) + 0.5235988 * float(i);
+      D = max(D, smoothstep(th, 1.0, luma(textureLod(u_tex, muv(uv + r * vec2(cos(a), sin(a)) * u_texel), L).rgb)));
+    }
+    vec3 sp = dfSpectrum(0.15 + 0.85 * float(i) / 5.0);   // de azul a rojo
+    acc += (D - Dp) * (sp - luma(sp));
+    Dp = D;
+  }
+  float w = Dp - c0;                                     // suma de los anillos encendidos
+  return vec4(acc / max(w, 1e-4), clamp(u_dfAmt * w, 0.0, 1.0));
+}
+vec3 dfAplica(vec3 c, vec4 d) { return mix(c, vec3(luma(c)) + d.rgb, d.a); }
+
 // ---------- Geometry ----------
 // Paleta que recorre el círculo de tonos
 vec3 geoPalette(float h) { return 0.5 + 0.5 * cos(6.2831853 * (h + vec3(0.0, 0.33, 0.67))); }
@@ -255,6 +329,7 @@ float geoRosette(vec2 p, float petal) {
 // compensa su término en el tinte (tono·1,6 + f·0,25 = 0,41·1,6).
 const float GEO_F_MEDIO = 0.22, GEO_TONO_MEDIO = 0.376;
 vec3 geoBands(vec2 p0, float t, float ph, float cpp) {
+  cpp *= g_vaM;   // Visual acuity suppression: la huella crece con el desenfoque y se van las capas finas
   // con Detail 0 no hay patrón ni tono que dejar
   float fade = u_geoDetail > 0.0 ? smoothstep(0.10, 0.25, cpp) : 0.0;
   // deformación lenta del plano: el patrón cambia de forma sin repetirse
@@ -321,6 +396,22 @@ vec3 geoPos(vec2 uv, float d) {
   float z = mix(1.0, 0.8 * (1.0 + GEO_FAR) / (d + GEO_FAR), u_depthAmt);
   return z * vec3((uv - 0.5) * vec2(u_aspect, 1.0), GEO_FOCAL);
 }
+// Reparto triplanar entre planos desde la normal n (x = cara lateral zy, y = suelo xz, z = cara de
+// frente xy), con poca zona mezclada. Lo comparten Geometry y Environmental patterning.
+vec3 geoPesos(vec3 n) {
+  vec3 w = max(abs(n) - 0.3, 0.0);
+  w *= w;
+  return w / max(w.x + w.y + w.z, 1e-6);
+}
+// Sin pase: tangentes de la superficie reconstruida desde una profundidad más suave aún (su producto
+// vectorial da la normal). Lo comparten Geometry y Environmental patterning.
+void geoTangentes(vec2 q, out vec3 dPx, out vec3 dPy) {
+  float lodN = u_dfine + 3.0;
+  vec2 e = u_dtexel * exp2(lodN);
+  vec2 ex = vec2(e.x, 0.0), ey = vec2(0.0, e.y);
+  dPx = geoPos(q + ex, depthAt(q + ex, lodN)) - geoPos(q - ex, depthAt(q - ex, lodN));
+  dPy = geoPos(q + ey, depthAt(q + ey, lodN)) - geoPos(q - ey, depthAt(q - ey, lodN));
+}
 
 // Mosaico de celdas en espejo tendido sobre la escena. La profundidad hace dos cosas: achica
 // el dibujo en lo lejano y desfasa sus anillos, así el patrón se dobla con el relieve y se
@@ -344,10 +435,8 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
   vec3 wP = vec3(0.0);
   if (posi) {
     vec3 an = abs(pn.xyz);
-    wP = max(an - 0.3, 0.0);                        // el mismo reparto entre planos que el escorzo
-    wP *= wP;
-    wP /= max(wP.x + wP.y + wP.z, 1e-6);
-    pc = an.y >= max(an.x, an.z) ? ps.xz : (an.x >= an.z ? ps.zy : ps.xy);
+    wP = geoPesos(pn.xyz);                          // el mismo reparto entre planos que el escorzo
+    pc =an.y >= max(an.x, an.z) ? ps.xz : (an.x >= an.z ? ps.zy : ps.xy);
   }
   vec2 p0 = GEO_ROT * ((enPase ? pc : (q - 0.5) * vec2(u_aspect, 1.0)) * Z * u_geoScale);
 
@@ -371,22 +460,17 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
     } else if (plano || u_geoPersp <= 0.0) {
       // de frente a la pantalla (o en el plano del pase). En el plano las celdas se achican en las
       // paredes vistas de lado: con sus celdas por píxel geoBands apaga las capas finas (moaré).
-      fh = geoBands(p0, t, D * k * 1.5, plano ? length(fwidth(p0)) : 0.0);
+      // de frente sin pase no se apaga ninguna capa (cpp = 0), salvo con Visual acuity suppression
+      fh = geoBands(p0, t, D * k * 1.5, length(fwidth(p0)) * (plano ? 1.0 : g_vaM - 1.0));
     } else {
       // Escorzo: el punto se reconstruye en 3D desde la profundidad y las bandas se tienden sobre
       // el plano al que más se parece su superficie (proyección triplanar): suelo (xz), cara de
       // frente (xy) o cara lateral (zy). Así el suelo se aleja y el patrón se encoge con él.
       // Valores intermedios llevan las coordenadas de cada plano desde las de frente (p0) hacia las
       // tendidas: con poco escorzo todos los planos dibujan casi el mismo patrón y no se ve doble.
-      float lodN = u_dfine + 3.0;                           // normal de una profundidad más suave aún
-      vec2 e = u_dtexel * exp2(lodN);
-      vec2 ex = vec2(e.x, 0.0), ey = vec2(0.0, e.y);
-      vec3 dPx = geoPos(q + ex, depthAt(q + ex, lodN)) - geoPos(q - ex, depthAt(q - ex, lodN));
-      vec3 dPy = geoPos(q + ey, depthAt(q + ey, lodN)) - geoPos(q - ey, depthAt(q - ey, lodN));
-      vec3 n = abs(normalize(cross(dPx, dPy)));
-      vec3 w = max(n - 0.3, 0.0);                           // reparto entre planos, con poca zona mezclada
-      w *= w;
-      w /= w.x + w.y + w.z;
+      vec3 dPx, dPy;                                        // normal de una profundidad más suave aún
+      geoTangentes(q, dPx, dPy);
+      vec3 w = geoPesos(normalize(cross(dPx, dPy)));        // reparto entre planos, con poca zona mezclada
       vec3 P = geoPos(q, D) * u_geoScale;
       // la distancia avanza en el mismo sentido que el eje de pantalla que reemplaza (en el suelo,
       // hacia arriba es más lejos): si no, al mezclar con p0 un eje se anula y el patrón se pliega
@@ -415,6 +499,7 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
     mat2 M = u_geoScale * GEO_ROT;
     vec2 pf = enPase ? pc : (q - 0.5) * vec2(u_aspect, 1.0);
     float px = enPase ? 0.7071068 * length(fwidth(pc)) : fwidth(v_uv.y);   // alto de un píxel
+    px *= g_vaM;                                            // Visual acuity suppression
     float fh = 0.0, hh = 0.0, amp = 1.0, tot = 0.0, pw = 0.0;
     for (int i = 0; i < 4; i++) {
       float cells = length(M[0]);
@@ -437,6 +522,10 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
   }
 
   float line = smoothstep(0.05, 0.45, f);                 // bandas del patrón; entre ellas se ve la imagen
+  if (g_vaM > 1.0) {                                      // Visual acuity suppression: borde de banda desenfocado
+    float vaW = fwidth(f) * (g_vaM - 1.0);
+    line = smoothstep(0.05 - vaW, 0.45 + vaW, f);
+  }
   // Pulsación: una onda de brillo que recorre la escena de cerca a lejos
   float pulse = 0.5 + 0.5 * sin(6.2831853 * (u_time * 0.4 - Z * 0.9));
   // Superficie: el patrón solo se asienta donde la profundidad es lisa (suelo, troncos, muros).
@@ -448,8 +537,9 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
   } else if (plano) {
     surf = ps.w >= 0.0 ? 1.0 : 0.0;                         // en el plano: la cobertura del pase
   } else {
-    float rough = abs(depthAt(q, u_dfine) - depthAt(q, u_dfine + 3.0));
-    surf = (1.0 - smoothstep(0.02, 0.07, rough)) * smoothstep(0.04, 0.30, D);
+    float vl = log2(g_vaM);                                 // Visual acuity suppression: la máscara se desenfoca
+    float rough = abs(depthAt(q, u_dfine + vl) - depthAt(q, u_dfine + 3.0 + vl));
+    surf = (1.0 - smoothstep(0.02, 0.07, rough)) * smoothstep(0.04, 0.30, vl > 0.0 ? depthAt(q, u_dfine + 2.0 + vl) : D);
   }
   if (u_geoHex > 0.0) {
     // Juntas: la tesela se queda dentro de cada pieza de la textura. Una junta de ladrillo o una
@@ -497,7 +587,7 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
     // en el plano, el desplazamiento dentro de la celda se lleva a pantalla como si el plano fuera de frente
     vec2 qs = enPase ? q + inverse(M) * (r * vec2(cos(ang), sin(ang)) - h) / vec2(u_aspect, 1.0)
                     : 0.5 + inverse(M) * (P - h + r * vec2(cos(ang), sin(ang))) / vec2(u_aspect, 1.0);
-    vec3 kal = textureGrad(u_tex, muv(qs), dFdx(v_uv), dFdy(v_uv)).rgb;
+    vec3 kal = textureGrad(u_tex, muv(qs), dFdx(v_uv) * g_vaM, dFdy(v_uv) * g_vaM).rgb;
     vec3 ah = abs(vec3(h.x, dot(h, vec2(0.5, 0.8660254)), dot(h, vec2(-0.5, 0.8660254))));
     float edge = 1.0 - smoothstep(0.40, 0.50, max(ah.x, max(ah.y, ah.z)));   // 0.5 = borde de la celda
     res = mix(res, mix(base, kal, clamp(a, 0.0, 1.0) * edge), u_geoKal);
@@ -523,6 +613,227 @@ vec3 geoConPase(vec3 base, vec2 q) {
     g = mix(g, geometryEn(base, q, ps, vec4(0.0), 1), ps.z);
   }
   return g;
+}
+
+// ---------- Environmental patterning ----------
+// La textura del propio material reorganizada en motivos: arcos concéntricos estriados, hileras de
+// puntos, festones de encaje y signos. No pinta color: solo sube y baja la luminancia de la imagen
+// (una ganancia por píxel, así el tono no cambia) y la agrisa un poco bajo el motivo. Queda fijo en la
+// superficie: se dibuja en las coordenadas de superficie de Geometry (pase de posición, ADR 0011; sin
+// pase, el punto 3D de la profundidad) y no se anima; solo aparece y desaparece entero.
+uniform float u_epAmt;       // intensidad (0 lo apaga por completo)
+uniform float u_epScale;     // densidad: celdas de motivos por alto de imagen
+uniform float u_epGrain;     // 0 = grabado liso; 1 = el motivo se arma con el grano del material
+uniform float u_epGray;      // cuánto se agrisa la superficie bajo el motivo
+uniform float u_epEpisode;   // duración de cada aparición, s
+uniform float u_epCalm;      // calma entre apariciones, s (0 = siempre visible)
+
+const float EP_TAU = 6.2831853;
+// Grabado liso: cuánto oscurece una línea (fracción de la luminancia) con intensidad 1. Grano: el
+// desvío de cada píxel respecto de su promedio local se reparte según el motivo, amplificado EP_GRANO.
+const float EP_BASE = 0.14, EP_GRANO = 4.0;
+// Hasta la distancia de referencia (la mediana del cuadro 0 con pase; sin pase, la de geoPos) el motivo va
+// a su tamaño; más lejos crece una octava por cada doble de distancia, hasta EP_LOD_MAX octavas.
+const float EP_LOD_MAX = 5.0;
+
+// Una componente de periodo T (en celdas) vista con una huella f por píxel en su dirección: se apaga
+// hacia su promedio antes de que el periodo baje de ~2,5 px, en vez de hacer moaré.
+float epFade(float f, float T) { return 1.0 - smoothstep(0.20, 0.42, f / T); }
+
+// Línea grabada: dist = distancia a su eje y hwMax = su medio ancho, en anchos de banda; px = un píxel
+// en esa unidad. De cerca la línea no engorda con el motivo: baja hasta 0,3 del ancho + ~1 px.
+float epLinea(float dist, float hwMax, float px) {
+  float hw = min(hwMax, 0.3 * hwMax + 1.2 * px);
+  return 1.0 - smoothstep(0.10 * hw, 1.90 * hw, dist);
+}
+
+float epSeg(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
+}
+
+// Motivos en la coordenada de superficie c (1 = una celda). Malla con centros movidos por hash, sin
+// espejos ni periodo: cada celda lleva un abanico (un sector de anillos alrededor de su centro, con
+// radios, eje, abertura y achatado al azar) partido en bandas concéntricas. Cada banda elige por hash
+// su relleno: estrías (líneas finas concéntricas), hileras de puntos, festón de encaje, signos de
+// trazos o nada. Donde dos abanicos se cruzan, uno tapa al otro como una escama (gana el de más
+// prioridad, sin depender del orden del bucle). Un tercio de las celdas lleva en cambio un zarcillo:
+// una sola banda estriada, angosta y larga, que se suma encima. dcx, dcy = derivadas de c en pantalla
+// (cada componente se apaga con la huella en su propia dirección). seed cambia todos los motivos.
+// Devuelve la tinta con signo: < 0 oscurece (líneas grabadas), > 0 aclara (puntos), 0 = sin motivo.
+float epMotivos(vec2 c, vec2 dcx, vec2 dcy, float seed) {
+  vec2 ic = floor(c), fc = c - ic;
+  vec2 sd = vec2(131.0, 57.0) * seed;
+  float num = 0.0, den = 0.0, cov = 0.0, Mz = 0.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 g = vec2(float(i), float(j));
+      vec2 id = ic + g + sd;
+      vec2 d = fc - g - vec2(hash(id), hash(id + vec2(31.0, 17.0)));
+      float dd = dot(d, d);
+      if (dd >= 1.0) continue;                              // ningún motivo pasa de 1 celda de radio
+      float h2 = hash(id + vec2(59.0, 83.0));
+      if (dd >= 1.04 * mix(0.72, 0.99, h2) * mix(0.72, 0.99, h2)) continue;   // fuera de su radio (el achatado solo aleja)
+      float h3 = hash(id + vec2(101.0, 43.0));
+      // achatado: el motivo se comprime hasta 1/1,5 en una dirección al azar (arcos de elipse)
+      float aq = EP_TAU * fract(h2 * 91.3), eq = 0.5 * fract(h3 * 47.9);
+      vec2 nq = vec2(cos(aq), sin(aq));
+      d += eq * nq * dot(nq, d);
+      vec2 ex = dcx + eq * nq * dot(nq, dcx), ey = dcy + eq * nq * dot(nq, dcy);
+      float r = length(d);
+      bool zar = h3 < 0.24;
+      float r1 = mix(0.72, 0.99, h2);
+      float bw = zar ? mix(0.05, 0.09, fract(h2 * 17.3)) : mix(0.06, 0.11, fract(h2 * 17.3));
+      float nb = zar ? 1.0 : floor(r1 * mix(0.60, 0.90, fract(h3 * 29.1)) / bw);
+      float r0 = r1 - nb * bw;
+      float lw = 0.10 * bw;                                 // media línea de borde por fuera del anillo
+      if (r <= r0 - lw || r >= r1 + lw) continue;
+      float ax = EP_TAU * fract(h3 * 71.7);
+      vec2 dir = vec2(cos(ax), sin(ax));                    // eje del sector
+      vec2 rh = d / r, th = vec2(-rh.y, rh.x);
+      float ca = dot(rh, dir);
+      float semi = zar ? mix(0.6, 1.5, fract(h2 * 53.9)) : mix(1.5, 3.4, fract(h2 * 53.9));
+      float soft = zar ? 0.30 : 0.05;                       // el zarcillo se afina hacia las puntas
+      float cs = semi > 3.0 ? -2.0 : cos(semi);             // abertura de más de ~170°: el anillo entero
+      float w = smoothstep(cs - soft, cs + soft, ca);
+      if (w <= 0.0) continue;
+
+      float rho = (r - r0) / bw;
+      float b = clamp(floor(rho), 0.0, nb - 1.0);
+      float be = rho - b, bc = clamp(be, 0.0, 1.0);         // 0..1 a lo ancho de la banda
+      float fr = length(vec2(dot(ex, rh), dot(ey, rh)));    // huella a lo ancho de la banda
+      float ft = length(vec2(dot(ex, th), dot(ey, th)));    // huella a lo largo del arco
+      float fm = max(fr, ft);
+      float hb = zar ? 0.27 * fract(h3 * 13.7) : hash(id + vec2(7.0 * b + 3.0, 13.0 * b + 5.0));
+      float px = fr / bw;                                   // un píxel, en anchos de banda
+      // borde de la banda: una línea grabada
+      float m = -epLinea(min(abs(be), abs(be - 1.0)), 0.13, px) * epFade(fr, 0.4 * bw);
+      if (hb < 0.28) {
+        // estrías: líneas concéntricas dentro de la banda (los bordes son dos de ellas)
+        float ns = (zar ? 3.0 : 2.0) + floor(3.0 * fract(hb * 37.7));
+        float qs = be * ns;
+        m = -epLinea(abs(qs - floor(qs + 0.5)) / ns, 0.24 / ns, px) * epFade(fr, bw / ns);
+      } else if (hb < 0.92) {
+        float phi = atan(dot(rh, vec2(-dir.y, dir.x)), ca); // ángulo desde el eje del sector
+        float rm = r0 + (b + 0.5) * bw;
+        float u = phi * max(floor(rm / bw + 0.5), 1.0);     // celdas casi cuadradas a lo largo del arco
+        if (hb < 0.62) {
+          // una, dos o tres hileras de puntos
+          float k = hb < 0.38 ? 1.0 : (hb < 0.52 ? 2.0 : 3.0);
+          m += (1.0 - smoothstep(0.16, 0.30, length(fract(vec2(u, bc) * k) - 0.5))) * epFade(fm, 0.6 * bw / k);
+        } else if (hb < 0.78) {
+          // festón de encaje: arquitos apoyados en el borde interior, con un punto dentro
+          float arc = 0.12 + 0.70 * abs(sin(3.1415927 * u));
+          float fe = epFade(fm, 0.35 * bw);
+          m -= (1.0 - smoothstep(0.05, 0.11, abs(bc - arc))) * fe;
+          m += (1.0 - smoothstep(0.08, 0.16, length(vec2(fract(u) - 0.5, bc - 0.36)))) * fe;
+        } else {
+          // signos: un trazo por celda del arco, armado con los bits de su hash
+          float ci = floor(u);
+          vec2 gq = vec2(u - ci, bc);
+          float hg = hash(id + vec2(5.0 * ci + 211.0, 11.0 * b + 97.0));
+          float xs = hg < 0.5 ? 0.28 : 0.72, xo = 1.0 - xs;
+          float ds = epSeg(gq, vec2(xs, 0.22), vec2(xs, 0.80));
+          if (fract(hg * 2.0) < 0.5) ds = min(ds, epSeg(gq, vec2(xs, 0.80), vec2(xo, 0.80)));
+          if (fract(hg * 4.0) < 0.5) ds = min(ds, epSeg(gq, vec2(xs, 0.52), vec2(xo, fract(hg * 8.0) < 0.5 ? 0.52 : 0.68)));
+          if (fract(hg * 16.0) < 0.5) ds = min(ds, epSeg(gq, vec2(xs, 0.22), vec2(xo, 0.40)));
+          if (fract(hg * 32.0) < 0.4) ds = min(ds, length(gq - vec2(xo, 0.24)) - 0.03);
+          if (fract(hg * 64.0) > 0.15) m -= (1.0 - smoothstep(0.045, 0.085, ds)) * epFade(fm, 0.3 * bw);
+        }
+      }
+      if (fract(h2 * 23.1) < 0.4) m = -m;                   // 4 de cada 10 motivos van en claro sobre el material
+      if (zar) {
+        Mz += w * m;
+      } else {
+        float e = w * exp2(24.0 * fract(h3 * 7.7));         // prioridad de la escama
+        num += e * m;
+        den += e;
+        cov = max(cov, w);
+      }
+    }
+  }
+  return clamp(cov * num / max(den, 1e-9) + Mz, -1.0, 1.0);
+}
+
+// Los motivos de un plano. u = coordenada del plano sin girar; ux, uy = sus derivadas en pantalla.
+// kf = octava de tamaño del punto (ver envPattern): el motivo crece 2^k, y entre dos octavas vecinas se
+// funden los dos dibujos en un tramo corto. Como kf sale del punto del mundo y no de la huella en
+// pantalla, la costura entre octavas también queda pegada a la superficie: al acercarse la cámara ningún
+// dibujo se cambia por otro. Una ondulación lenta saca los arcos del círculo perfecto.
+float epPlano(vec2 u, vec2 off, vec2 ux, vec2 uy, float kf, float seed) {
+  float k0 = floor(kf), a = smoothstep(0.4, 0.6, kf - k0);
+  float M = 0.0;
+  for (int j = 0; j < 2; j++) {
+    float w = j == 0 ? 1.0 - a : a;
+    if (w < 1e-3) continue;
+    float k = k0 + float(j), S = exp2(-k);
+    vec2 c = GEO_ROT * (u * S) + off + 19.0 * k;            // cada octava, otro trozo del dibujo
+    M += w * epMotivos(c + 0.08 * noised(c * 0.5 + vec2(5.3, 9.1), 0.0).yz, GEO_ROT * (ux * S), GEO_ROT * (uy * S), seed);
+  }
+  return M;
+}
+
+// Superficie del punto q: las mismas coordenadas y el mismo reparto triplanar de Geometry. P sale ya en
+// celdas, w = reparto entre planos, surf = cuánto es superficie (fuera de la cobertura del pase, o sin
+// pase en los saltos de profundidad y el fondo lejano, no hay motivo) y kf = octava de tamaño.
+void epSuperficie(vec2 q, out vec3 P, out vec3 w, out float surf, out float kf) {
+  float lej;                                                // distancia en unidades de la de referencia
+  if (u_posOn > 0.0) {
+    vec4 ps = textureLod(u_pos, muv(q), 0.0), pn = textureLod(u_posN, muv(q), 0.0);
+    P = ps.xyz;
+    w = geoPesos(pn.xyz);
+    surf = ps.w;
+    lej = 0.5 / max(pn.w, 0.01);                            // D del pase = 0,5 · ref / distancia a la cámara 0
+  } else {
+    float D = depthAt(q, u_dfine + 2.0);
+    vec3 dPx, dPy;
+    geoTangentes(q, dPx, dPy);
+    w = geoPesos(normalize(cross(dPx, dPy)));
+    P = geoPos(q, D);
+    lej = P.z / (1.2 * GEO_FOCAL);                          // una pared de frente a lej = 1 mide lo mismo con y sin pase
+    float rough = abs(depthAt(q, u_dfine) - depthAt(q, u_dfine + 3.0));
+    surf = (1.0 - smoothstep(0.02, 0.07, rough)) * smoothstep(0.04, 0.30, D);
+  }
+  // Tamaño por distancia: lo que queda al doble de lejos lleva el motivo al doble de tamaño, para que
+  // sus bandas no se pierdan en el fondo. Con pase la distancia es la del punto a la cámara del cuadro 0,
+  // un dato del mundo: no cambia cuando la cámara avanza, ni con la resolución del render.
+  kf = clamp(log2(lej), 0.0, EP_LOD_MAX);
+  P *= u_epScale;
+}
+// tex = color de la imagen en q sin otros efectos. Devuelve x = ganancia de luminancia, y = cuánto
+// agrisar; epAplicar los pone sobre el color (con o sin Geometry encima). Recibe la superficie de
+// epSuperficie y las derivadas de P en pantalla (Px, Py), que main toma fuera de toda rama: aquí dentro
+// no hay ninguna derivada, así main puede saltarse la segunda fase cuando es igual a la primera.
+vec2 envPattern(vec3 tex, vec2 q, vec3 P, vec3 Px, vec3 Py, vec3 w, float surf, float kf) {
+  // Aparición: episodios como los del Flowing (±20 % de azar); cada uno trae otros motivos.
+  float env = 1.0, seed = 0.0;
+  if (u_epEpisode > 0.0 && u_epCalm > 0.0) {
+    float S = u_epEpisode + u_epCalm;
+    seed = floor(u_time / S);
+    float x = (u_time - seed * S) / min(u_epEpisode * (0.8 + 0.4 * hash(vec2(seed, 11.0))), S);
+    env = smoothstep(0.0, 0.25, x) * (1.0 - smoothstep(0.75, 1.0, x));
+  }
+  if (env <= 0.0 || surf <= 0.0) return vec2(1.0, 0.0);
+  // cada plano con su desplazamiento: los motivos de una cara no siguen en la otra
+  float M = 0.0;
+  if (w.z > 0.0) M += w.z * epPlano(P.xy, vec2(11.3, 4.7), Px.xy, Py.xy, kf, seed);
+  if (w.y > 0.0) M += w.y * epPlano(P.xz, vec2(3.7, 21.3), Px.xz, Py.xz, kf, seed);
+  if (w.x > 0.0) M += w.x * epPlano(P.zy, vec2(27.1, 15.9), Px.zy, Py.zy, kf, seed);
+  M *= surf;
+
+  // «Hecho del material»: el desvío de cada píxel respecto de su promedio local (su grano) conserva el
+  // tamaño pero toma el signo del motivo, y encima va un grabado liso proporcional a la luminancia.
+  float L = luma(tex);
+  float Lc = luma(textureLod(u_tex, muv(q), log2(max(0.006 / u_texel.y, 1.0))).rgb);
+  float dev = L - Lc, a = u_epAmt * env;
+  float Ln = L + a * (u_epGrain * (EP_GRANO * M * abs(dev) - abs(M) * dev) + EP_BASE * M * L);
+  return vec2(clamp(Ln / max(L, 1e-3), 0.5, 1.7), clamp(a * u_epGray * abs(M), 0.0, 1.0));
+}
+vec3 epAplicar(vec3 c, vec2 e) {
+  // al aclarar, ningún canal pasa de 1: recortar un canal cambiaría el tono
+  float g = e.x > 1.0 ? min(e.x, max(1.0, 1.0 / max(max(c.r, max(c.g, c.b)), 1e-3))) : e.x;
+  c *= g;
+  return mix(c, vec3(luma(c)), e.y);
 }
 
 // Capa de Geometry (ADR 0003): Geometry no es una capa encima (el velo tiñe la imagen y la fusión
@@ -625,6 +936,15 @@ void main() {
   vec2 dx = dFdx(v_uv), dy = dFdy(v_uv);
   vec3 colA = textureGrad(u_tex, muv(s + oA), dx, dy).rgb;
   vec3 colB = textureGrad(u_tex, muv(s + oB), dx, dy).rgb;
+  //    Visual acuity suppression (lente, ADR 0005): la imagen se lee por un disco de R píxeles de
+  //    pantalla en el punto de cada fase y Geometry ve su huella R + 1 veces más grande. Se aplica aquí,
+  //    antes de Geometry, porque en una sola pasada no hay vecinos del cuadro ya mezclado que desenfocar.
+  float vaR = u_vaAmt > 0.0 ? 0.01 * u_vaAmt * vaEnvelope(t) / fwidth(v_uv.y) : 0.0;
+  if (vaR > 0.0) {
+    colA = vaTex(s + oA, dx, dy, vaR);
+    colB = vaTex(s + oB, dx, dy, vaR);
+    g_vaM = 1.0 + vaR;
+  }
   // 5. Efectos texturales antes del drifting (ADR 0005): Geometry se pinta sobre cada fase en su
   //    coordenada de origen, antes de mezclarlas. El patrón queda en la textura y el drifting lo
   //    arrastra y lo deforma igual que a la foto.
@@ -632,6 +952,20 @@ void main() {
   if (u_geoAmt > 0.0) {
     colA = geoConPase(colA, s + oA);
     colB = geoConPase(colB, s + oB);
+  }
+  // Environmental patterning: también textural y en la coordenada de origen. Es una ganancia de
+  // luminancia, así vale igual con o sin Geometry encima; el fondo de la capa de Geometry lo lleva.
+  if (u_epAmt > 0.0) {
+    vec3 pA, pB, tA, tB;
+    float sfA, sfB, kA, kB;
+    epSuperficie(s + oA, pA, tA, sfA, kA);
+    epSuperficie(s + oB, pB, tB, sfB, kB);
+    vec3 pAx = dFdx(pA), pAy = dFdy(pA), pBx = dFdx(pB), pBy = dFdy(pB);
+    vec2 eA = envPattern(sinA, s + oA, pA, pAx, pAy, tA, sfA, kA), eB = eA;
+    // donde el flujo no mueve nada las dos fases leen el mismo punto: el motivo se calcula una vez
+    if (oA != oB) eB = envPattern(sinB, s + oB, pB, pBx, pBy, tB, sfB, kB);
+    colA = epAplicar(colA, eA); sinA = epAplicar(sinA, eA);
+    colB = epAplicar(colB, eB); sinB = epAplicar(sinB, eB);
   }
   //    Color shifting (ADR 0010): después de Geometry, porque también lo tiñe (orden de ADR 0005: Geometry,
   //    colores, color shifting). Al fondo de la capa se le aplica igual, así la capa sigue siendo solo Geometry.
@@ -642,6 +976,13 @@ void main() {
       sinA = colorShift(sinA, s + oA, t);
       sinB = colorShift(sinB, s + oB, t);
     }
+  }
+  //    Diffraction (lente, ADR 0005): el color se aplica en cada fase, con y sin Geometry por igual, así la
+  //    mezcla de fases lo lleva al cuadro y a la capa de Geometry sin tocarla.
+  if (u_dfAmt > 0.0) {
+    vec4 dA = dfColor(s + oA), dB = dfColor(s + oB);
+    colA = dfAplica(colA, dA); sinA = dfAplica(sinA, dA);
+    colB = dfAplica(colB, dB); sinB = dfAplica(sinB, dB);
   }
   float wA = 0.5 - 0.5 * cos(phA * 6.2831853);
   vec3 col = mix(colB, colA, wA);

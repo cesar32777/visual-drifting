@@ -93,6 +93,13 @@ DEFAULT_SETTINGS = {
     "csPeriod": 0.0,
     "csZones": 0.0,
     "csPhase": 0.0,
+    # Environmental patterning (epAmt = 0 lo apaga)
+    "epAmt": 0.0,
+    "epScale": 3.0,
+    "epGrain": 0.75,
+    "epGray": 0.4,
+    "epEpisode": 0.0,
+    "epCalm": 0.0,
     # Melting y Flowing (ADR 0010): mlAmt = 0 y flAmt = 0 los apagan; todos arrancan en 0
     "mlAmt": 0.0,
     "mlStripes": 0.0,
@@ -108,11 +115,20 @@ DEFAULT_SETTINGS = {
     "flTwistSpeed": 0.0,
     "flEpisode": 0.0,
     "flCalm": 0.0,
+    # Visual acuity suppression y Diffraction (bloque de lente, ADR 0005): vaAmt = 0 y dfAmt = 0 los apagan
+    "vaAmt": 0.0,
+    "vaEpisode": 1.0,
+    "vaCalm": 0.0,
+    "dfAmt": 0.0,
+    "dfWidth": 1.5,
+    "dfThresh": 0.7,
     # Panel de efectos (ADR 0010): ojo (On) y tarjeta en el panel (Card) de cada efecto
     "geoOn": True,
     "geoCard": False,
     "csOn": True,
     "csCard": False,
+    "epOn": True,
+    "epCard": False,
     "mlOn": True,
     "mlCard": False,
     "flOn": True,
@@ -121,7 +137,7 @@ DEFAULT_SETTINGS = {
 
 # Ojo de cada tarjeta -> intensidad de su efecto. Con el ojo cerrado el efecto no se dibuja, pero sus
 # valores se guardan en meta.json.
-EFFECT_SWITCHES = {"geoOn": "geoAmt", "csOn": "csAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
+EFFECT_SWITCHES = {"geoOn": "geoAmt", "epOn": "epAmt", "csOn": "csAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
 
 
 def effective_settings(settings: dict) -> dict:

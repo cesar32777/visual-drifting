@@ -261,9 +261,15 @@ def _configure_program_static(
     # Color shifting (ADR 0010)
     for key in ("csAmt", "csPeriod", "csZones", "csPhase"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))
+    # Environmental patterning
+    for key in ("epAmt", "epScale", "epGrain", "epGray", "epEpisode", "epCalm"):
+        _set_uniform(prog, f"u_{key}", float(settings[key]))
     # Melting y Flowing (ADR 0010)
     for key in ("mlAmt", "mlStripes", "mlPeriod", "mlTravel", "mlHoriz", "mlDir", "mlNear", "mlDepthPh",
                 "flAmt", "flScale", "flTwist", "flTwistSpeed", "flEpisode", "flCalm"):
+        _set_uniform(prog, f"u_{key}", float(settings[key]))
+    # Visual acuity suppression y Diffraction (bloque de lente, ADR 0005)
+    for key in ("vaAmt", "vaEpisode", "vaCalm", "dfAmt", "dfWidth", "dfThresh"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))
     _set_uniform(prog, "u_aspect", float(tex_w) / float(tex_h))
     _set_uniform(prog, "u_texel", (1.0 / float(tex_w), 1.0 / float(tex_h)))
