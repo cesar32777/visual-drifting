@@ -36,6 +36,8 @@ _RE_PASO = re.compile(r"^\d\d:\d\d:\d\d \[(\d+)\] ([A-Za-z_]\w*): (.*)$")
 _RE_HECHO = re.compile(r"hecho en ([\d.]+) s")
 _RE_FALLO = re.compile(r"FALLÓ \(rc (-?\d+).*?; ver (.+)$")
 _RE_EXC = re.compile(r"^[A-Za-z_][\w.]*(Error|Exception)\b.*")
+_RE_HORA = re.compile(r"^\d\d:\d\d:\d\d\s+")
+_RE_GPU_DUENO = re.compile(r",\s*lo tiene (.+)\):")
 
 
 def emit(payload: dict) -> None:
@@ -153,6 +155,32 @@ def _comprobar(args: argparse.Namespace) -> str | None:
     return None
 
 
+def mensaje_parada(cola: list[str], rc: int) -> str:
+    """Arma el mensaje de error cuando la cadena termina sin fallar en un paso concreto:
+    si hay línea de plazo de GPU devuelve solo esa; si no, la excepción o las últimas 3 líneas únicas sin reintentos."""
+    for ln in reversed(cola):
+        limpia = _RE_HORA.sub("", ln.strip())
+        if "GPU ocupada más de " in limpia:
+            return f"La cadena se detuvo (código {rc}): {limpia}"
+    exc = next((ln.strip() for ln in reversed(cola) if _RE_EXC.match(ln.strip())), None)
+    if exc:
+        return f"La cadena se detuvo (código {rc}): {exc}"
+    unicas: list[str] = []
+    vistas: set[str] = set()
+    for ln in reversed(cola):
+        limpia = _RE_HORA.sub("", ln.strip())
+        if not limpia or "reintento cada" in limpia or limpia in vistas:
+            continue
+        vistas.add(limpia)
+        unicas.append(limpia)
+        if len(unicas) == 3:
+            break
+    unicas.reverse()
+    if unicas:
+        return f"La cadena se detuvo (código {rc}): {' | '.join(unicas)}"
+    return f"La cadena se detuvo (código {rc})."
+
+
 class _Avance:
     """Estado de los pasos a partir de las líneas de la cadena."""
 
@@ -160,6 +188,7 @@ class _Avance:
         self.pasos = [{"name": n, "state": "pending", "seconds": None} for n in nombres]
         self.actual: str | None = None
         self.gpu_espera = False
+        self.gpu_dueno: str | None = None
         self.fallo: tuple[str, str, str] | None = None   # (paso, código, ruta del log)
 
     def _paso(self, nombre: str) -> dict:
@@ -177,6 +206,7 @@ class _Avance:
             nombre, resto = m.group(2), m.group(3)
             p = self._paso(nombre)
             self.gpu_espera = False
+            self.gpu_dueno = None
             if resto.startswith("corre"):
                 p["state"], self.actual = "running", nombre
             elif resto.startswith("al día"):
@@ -192,9 +222,13 @@ class _Avance:
             return True
         if "GPU ocupada" in ln:
             self.gpu_espera = True
+            d = _RE_GPU_DUENO.search(ln)
+            if d:
+                self.gpu_dueno = d.group(1).strip()
             return True
         if "candado GPU tomado" in ln:
             self.gpu_espera = False
+            self.gpu_dueno = None
             return True
         return False
 
@@ -203,7 +237,8 @@ class _Avance:
         hechos = sum(p["state"] in ("done", "skipped") for p in self.pasos)
         orden = next((i for i, p in enumerate(self.pasos, 1) if p["name"] == self.actual), hechos + 1)
         if self.gpu_espera:
-            msg = f"GPU ocupada, esperando a que se libere ({GPU_LOCK.name} tomado por otro proceso) · paso {self.actual}"
+            quien = self.gpu_dueno or "otro proceso"
+            msg = f"GPU ocupada, esperando a que se libere ({GPU_LOCK.name} tomado por {quien}) · paso {self.actual}"
         elif self.actual and self._paso(self.actual)["state"] == "running":
             msg = f"Paso {orden} de {len(self.pasos)}: {self.actual}"
         else:
@@ -282,8 +317,7 @@ def main() -> int:
             if detalle:
                 msg += f". Últimas líneas: {detalle}"
         else:
-            exc = next((ln for ln in reversed(cola) if _RE_EXC.match(ln.strip())), None)
-            msg = f"La cadena se detuvo (código {rc}): {exc or ' | '.join(cola[-3:])}"
+            msg = mensaje_parada(cola, rc)
         emit({"type": "error", "message": msg})
         return 1
 
