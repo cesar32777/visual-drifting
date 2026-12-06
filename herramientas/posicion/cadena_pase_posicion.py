@@ -45,6 +45,8 @@ Atajos (T76, 2026-12-06-cadena-rapida; ninguno cambia los valores por defecto):
   --rapida              atajo A de T76b: --max-image-size 960 --poisson-profundidad 11 --sin-huecos, con la rejilla
                         de 10 (con 20 se pierde la pared cercana de la calle). Unos 930 s contra 2094 s; el patrón sale
                         un 13 % más grande en la calle porque cambia la escala de referencia. No es el defecto.
+                        El relleno VDA resbala de 2 a 3× más que en la cadena completa y parpadea de 1,6 a 2× más
+                        (2026-12-06-rapida-resbalon); la malla resbala menos.
 
 El relleno deja el pase que César aprobó en T54 (2026-12-01-pase-combinado): los huecos interiores se cierran con la
 superficie de alrededor y la malla se rehace (pasos 11-16), y lo lejano y lo cercano sin malla ni cielo salen de VDA
@@ -258,7 +260,8 @@ def main():
                     help="salta solo el cierre de huecos (pasos 11-16); el relleno VDA parte de pase_malla/")
     ap.add_argument("--sin-vista-previa", action="store_true", help="salta malla_vista_previa.py (paso 21)")
     ap.add_argument("--rapida", action="store_true",
-                    help="atajo A de T76b: --max-image-size 960 --poisson-profundidad 11 --sin-huecos (rejilla 10)")
+                    help="atajo A de T76b: --max-image-size 960 --poisson-profundidad 11 --sin-huecos (rejilla 10); "
+                         "el relleno VDA resbala de 2 a 3x más que en la cadena completa")
     ap.add_argument("--max-image-size", type=int, default=-1,
                     help="PatchMatchStereo.max_image_size (-1: tamaño de los cuadros); los mapas se reescalan después")
     ap.add_argument("--poisson-profundidad", type=int, help="PoissonMeshing.depth de los pasos 6 y 12 (COLMAP: 13)")
