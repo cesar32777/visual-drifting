@@ -31,6 +31,21 @@ Los parámetros por defecto son los de la variante r5v3 (2026-11-30-silueta-bord
 (2026-11-30-suavizado-malla), y los del solve y el denso de la calle (2026-11-29-pase-de-posicion y
 2026-11-29-pase-de-posicion-colmap). --sin-suavizado salta los pasos 9 y 15, y el render toma la malla recortada.
 
+Atajos (T76, 2026-12-06-cadena-rapida; ninguno cambia los valores por defecto):
+  --max-image-size N    patch_match a lo sumo N px de lado (PatchMatchStereo.max_image_size). Los mapas geométricos
+                        se vuelven a llevar al tamaño de los cuadros al terminar el paso 3 (vecino más cercano),
+                        porque refinar, recorte y huecos los leen con la cámara a tamaño completo.
+  --rejilla / --vecinos menos cuadros clave o menos fuentes por clave: el patch_match escala con los dos.
+  --poisson-profundidad N  PoissonMeshing.depth de los pasos 6 y 12 (COLMAP: 13). Malla más gruesa, Poisson,
+                        limpieza, recorte y suavizado más cortos.
+  --sin-huecos          salta solo el cierre de huecos (11-16): malla_relleno, relleno_vda y cielo (17-20) parten
+                        de pase_malla/ en vez de pase_cierre/, y origen/ no tiene 64.
+  --sin-vista-previa    salta el paso 21 (la vista previa de la UI; el render de la app no la usa). El registro
+                        se escribe igual.
+  --rapida              atajo A de T76b: --max-image-size 960 --poisson-profundidad 11 --sin-huecos, con la rejilla
+                        de 10 (con 20 se pierde la pared cercana de la calle). Unos 930 s contra 2094 s; el patrón sale
+                        un 13 % más grande en la calle porque cambia la escala de referencia. No es el defecto.
+
 El relleno deja el pase que César aprobó en T54 (2026-12-01-pase-combinado): los huecos interiores se cierran con la
 superficie de alrededor y la malla se rehace (pasos 11-16), y lo lejano y lo cercano sin malla ni cielo salen de VDA
 fijo en el mundo (17-19). origen/frame_NNNNN.png dice de dónde sale cada píxel (0 malla, 64 cierre, 128 VDA fijo,
@@ -78,7 +93,7 @@ RAIZ = os.path.dirname(HERR).replace("\\", "/")  # el repo: en la clave de cada 
 ARGS_SOLVE = ("--focal 1000 --focal-fija --error-limpieza 2 --keyframes 1 30 --detectar-cada 20 "
               "--umbral-deteccion 0.1 --distancia-minima 40 --planos 4 --superficie plano "
               "--filtro-epipolar --limpieza iterativa --silenciar-marcas")
-# patch_match de 2026-11-29-pase-de-posicion-colmap (correr_pm.sh).
+# patch_match de 2026-11-29-pase-de-posicion-colmap (correr_pm.sh). --max-image-size se suma aparte.
 ARGS_PM = ["--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.filter", "1",
            "--PatchMatchStereo.min_triangulation_angle", "0.5",
            "--PatchMatchStereo.filter_min_triangulation_angle", "1"]
@@ -86,6 +101,7 @@ PASOS = ["solve", "exportar", "patch_match", "refinar", "fusion", "poisson", "li
          "render", "huecos", "poisson_cierre", "limpiar_cierre", "recorte_cierre", "suavizado_cierre", "render_cierre",
          "malla_relleno", "render_relleno", "relleno_vda", "cielo", "vista_previa"]
 PASOS_RELLENO = PASOS[PASOS.index("huecos"):PASOS.index("vista_previa")]
+PASOS_HUECOS = PASOS[PASOS.index("huecos"):PASOS.index("malla_relleno")]
 # relleno VDA de T53/T54 (2026-12-01-relleno-vda, "Comandos")
 ARGS_MALLA_RELLENO = ["--tol", "0.5", "--inverso", "--largo", "32"]
 ARGS_RELLENO_VDA = ["--largo", "32"]
@@ -238,6 +254,14 @@ def main():
     ap.add_argument("--sin-suavizado", action="store_true", help="salta suavizar_malla.py")
     ap.add_argument("--sin-relleno", action="store_true",
                     help="salta el cierre de huecos y el relleno VDA (pasos 11-20): la cadena de antes, pase en pase/")
+    ap.add_argument("--sin-huecos", action="store_true",
+                    help="salta solo el cierre de huecos (pasos 11-16); el relleno VDA parte de pase_malla/")
+    ap.add_argument("--sin-vista-previa", action="store_true", help="salta malla_vista_previa.py (paso 21)")
+    ap.add_argument("--rapida", action="store_true",
+                    help="atajo A de T76b: --max-image-size 960 --poisson-profundidad 11 --sin-huecos (rejilla 10)")
+    ap.add_argument("--max-image-size", type=int, default=-1,
+                    help="PatchMatchStereo.max_image_size (-1: tamaño de los cuadros); los mapas se reescalan después")
+    ap.add_argument("--poisson-profundidad", type=int, help="PoissonMeshing.depth de los pasos 6 y 12 (COLMAP: 13)")
     ap.add_argument("--vda", help="carpeta de EXR de VDA (canal Z); por defecto la del item, depth_<modelo>/exr")
     ap.add_argument("--modelo-vda", default="vitb", help="modelo de la profundidad del item (T53 usó vitb)")
     ap.add_argument("--rehacer", nargs="+", default=[], choices=PASOS, help="fuerza estos pasos aunque estén al día")
@@ -258,6 +282,10 @@ def main():
     ap.add_argument("--python", default=PY, help="venv de SAM 2 (numpy, OpenCV, torch)")
     ap.add_argument("--colmap", default=COLMAP)
     a = ap.parse_args()
+    if a.rapida:  # lo que se pase explícito gana
+        a.max_image_size = 960 if a.max_image_size == -1 else a.max_image_size
+        a.poisson_profundidad = 11 if a.poisson_profundidad is None else a.poisson_profundidad
+        a.sin_huecos = True
     sys.stdout.reconfigure(encoding="utf-8")
 
     item, S = os.path.abspath(a.item), os.path.abspath(a.salida)
@@ -285,6 +313,10 @@ def main():
     pase_cierre, pase_rv = os.path.join(S, "pase_cierre"), os.path.join(S, "pase_relleno_vda")
     # relleno_vda.py deja su pase en pase_relleno/ y el paso cielo deja el final en pase/
     pase_relleno = os.path.join(S, "pase_relleno")
+    # con --sin-huecos el relleno VDA parte de la malla sin cierre
+    pase_rel, paso_rel = (pase_malla, "render") if a.sin_huecos else (pase_cierre, "render_cierre")
+    args_pm = ARGS_PM + (["--PatchMatchStereo.max_image_size", str(a.max_image_size)] if a.max_image_size > 0 else [])
+    args_poisson = ["--PoissonMeshing.depth", str(a.poisson_profundidad)] if a.poisson_profundidad else []
     mc = {k: os.path.join(mal, f"{k}_cierre.ply") for k in ("fused", "poisson", "poisson_limpia", "malla_recortada",
                                                              "malla_suave")}
     malla_render_cierre = mc["malla_recortada" if a.sin_suavizado else "malla_suave"]
@@ -314,6 +346,24 @@ def main():
             borrar(os.path.join(st, d))
             os.makedirs(os.path.join(st, d))
 
+    def mapas_a_tamano_completo():
+        # --max-image-size: patch_match deja mapas más chicos que los cuadros; refinar_profundidad.py (con la imagen),
+        # recortar_espacio_libre.py y rellenar_huecos.py (con la cámara de cameras.txt) los leen a tamaño completo
+        if a.max_image_size <= 0:
+            return
+        import cv2
+        sys.path.insert(0, AQUI)
+        from refinar_profundidad import escribir_mapa, leer_mapa
+        W, H = (int(x) for x in [ln.split() for ln in open(os.path.join(den, "sparse", "cameras.txt"))
+                                  if ln[0] != "#"][0][2:4])
+        for sub in ("depth_maps", "normal_maps"):
+            for nm in os.listdir(os.path.join(st, sub)):
+                if nm.endswith(".geometric.bin"):
+                    r = os.path.join(st, sub, nm)
+                    m = leer_mapa(r)
+                    if m.shape[:2] != (H, W):
+                        escribir_mapa(r, cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST))
+
     def render(malla, salida, previos):
         return dict(
             script=os.path.join(AQUI, "render_malla.py"),
@@ -340,8 +390,8 @@ def main():
             salidas=[os.path.join(den, "images"), os.path.join(den, "sparse"), os.path.join(den, "exportar.json"),
                      os.path.join(st, "patch-match.cfg"), os.path.join(st, "fusion.cfg")]),
         "patch_match": dict(
-            cmd=[a.colmap, "patch_match_stereo", "--workspace_path", den] + ARGS_PM, gpu=True,
-            previos=["exportar"], antes=vaciar_mapas,
+            cmd=[a.colmap, "patch_match_stereo", "--workspace_path", den] + args_pm, gpu=True,
+            previos=["exportar"], antes=vaciar_mapas, despues=mapas_a_tamano_completo,
             salidas=[os.path.join(st, "depth_maps"), os.path.join(st, "normal_maps")]),
         "refinar": dict(
             script=os.path.join(AQUI, "refinar_profundidad.py"),
@@ -356,7 +406,7 @@ def main():
             salidas=[os.path.join(mal, "fused.ply"), os.path.join(mal, "fused.ply.vis")]),
         "poisson": dict(
             cmd=[a.colmap, "poisson_mesher", "--input_path", os.path.join(mal, "fused.ply"),
-                 "--output_path", os.path.join(mal, "poisson.ply")],
+                 "--output_path", os.path.join(mal, "poisson.ply")] + args_poisson,
             previos=["fusion"], borrar=[os.path.join(mal, "poisson.ply")], salidas=[os.path.join(mal, "poisson.ply")]),
         "limpiar": dict(
             script=os.path.join(AQUI, "limpiar_malla.py"),
@@ -388,7 +438,7 @@ def main():
                                                              os.path.join(mal, "huecos_mapas")],
             salidas=[mc["fused"], mc["fused"] + ".json"]),
         "poisson_cierre": dict(
-            cmd=[a.colmap, "poisson_mesher", "--input_path", mc["fused"], "--output_path", mc["poisson"]],
+            cmd=[a.colmap, "poisson_mesher", "--input_path", mc["fused"], "--output_path", mc["poisson"]] + args_poisson,
             previos=["huecos"], borrar=[mc["poisson"]], salidas=[mc["poisson"]]),
         "limpiar_cierre": dict(
             script=os.path.join(AQUI, "limpiar_malla.py"),
@@ -413,17 +463,18 @@ def main():
                                 ["solve", "recorte_cierre" if a.sin_suavizado else "suavizado_cierre"]),
         "malla_relleno": dict(
             script=os.path.join(AQUI, "malla_relleno.py"),
-            cmd=pyz + [os.path.join(AQUI, "malla_relleno.py"), "--pase", pase_cierre, "--vda", vda, "--solve", sol,
+            cmd=pyz + [os.path.join(AQUI, "malla_relleno.py"), "--pase", pase_rel, "--vda", vda, "--solve", sol,
                        "--salida", malla_rv] + ARGS_MALLA_RELLENO,
-            entradas=[vda], previos=["solve", "render_cierre"],
+            entradas=[vda], previos=["solve", paso_rel],
             borrar=[malla_rv, os.path.splitext(malla_rv)[0] + ".json"],
             salidas=[malla_rv, os.path.splitext(malla_rv)[0] + ".json"]),
         "render_relleno": render(malla_rv, pase_rv, ["solve", "malla_relleno"]),
         "relleno_vda": dict(
             script=os.path.join(AQUI, "relleno_vda.py"),
-            cmd=pyz + [os.path.join(AQUI, "relleno_vda.py"), "--pase", pase_cierre, "--vda", vda, "--solve", sol,
+            cmd=pyz + [os.path.join(AQUI, "relleno_vda.py"), "--pase", pase_rel, "--vda", vda, "--solve", sol,
                        "--salida", pase_relleno, "--malla-relleno", pase_rv, "--pase-base", pase_malla] + ARGS_RELLENO_VDA,
-            entradas=[vda], previos=["solve", "render", "render_cierre", "render_relleno"], borrar=[pase_relleno],
+            entradas=[vda], previos=sorted({"solve", "render", paso_rel, "render_relleno"}, key=PASOS.index),
+            borrar=[pase_relleno],
             salidas=[os.path.join(pase_relleno, x) for x in ("posicion", "normal", "relleno", "origen", "render.json")]),
         "cielo": dict(
             script=os.path.join(AQUI, "quitar_malla_sobre_cielo.py"),
@@ -441,12 +492,16 @@ def main():
             salidas=[os.path.join(pase, "vista_previa")]),
     }
     orden = [p for p in PASOS if not (a.sin_suavizado and p in ("suavizado", "suavizado_cierre"))
-             and not (a.sin_relleno and p in PASOS_RELLENO)]
+             and not (a.sin_relleno and p in PASOS_RELLENO) and not (a.sin_huecos and p in PASOS_HUECOS)
+             and not (a.sin_vista_previa and p == "vista_previa")]
     if a.hasta:
         orden = orden[:orden.index(a.hasta) + 1]
 
     log(f"cadena: item {item} ({n} cuadros), salida {S}, referencias extra {refs}"
-        + (", sin suavizado" if a.sin_suavizado else "") + (", sin relleno" if a.sin_relleno else f", VDA {vda}"))
+        + (", sin suavizado" if a.sin_suavizado else "") + (", sin relleno" if a.sin_relleno else f", VDA {vda}")
+        + (", sin huecos" if a.sin_huecos else "") + (", sin vista previa" if a.sin_vista_previa else "")
+        + (f", max_image_size {a.max_image_size}" if a.max_image_size > 0 else "")
+        + (f", Poisson depth {a.poisson_profundidad}" if a.poisson_profundidad else ""))
     firmas, tiempos, t_total = {}, [], time.time()
     for i, nom in enumerate(orden, 1):
         p = pasos[nom]
@@ -514,7 +569,8 @@ def main():
 
     total = round(time.time() - t_total, 1)
     json.dump(dict(total_s=total, pasos=tiempos), open(os.path.join(C, "tiempos.json"), "w", encoding="utf-8"), indent=1)
-    if orden[-1] == "vista_previa":
+    ultimo = "vista_previa" if not a.sin_vista_previa else "render" if a.sin_relleno else "cielo"
+    if orden[-1] == ultimo:
         registro = {"pase_posicion": {"dir": pase.replace("\\", "/"), "solve": sol.replace("\\", "/")}}
         json.dump(registro, open(os.path.join(S, "registro.json"), "w", encoding="utf-8"), indent=1)
         log("registro para meta.json del item: " + json.dumps(registro))
