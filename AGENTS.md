@@ -1,6 +1,6 @@
 # Directivas de Operación del Proyecto — Visual Drifting
 
-El efecto de drifting sobre fotos y video, con profundidad, Geometry y (en video) tracking de cámara con Blender. Aquí van solo las reglas. Las decisiones están en `docs/adr/`, los términos en `docs/GLOSSARY.md` y cada prueba en el `LEEME.md` de su carpeta en `D:`. Los pendientes de cada sesión van en el handoff (`/handoff`), fuera del repo.
+El efecto de drifting sobre fotos y video, con profundidad, Geometry y (en video) tracking de cámara con Blender. Aquí van solo las reglas. Las decisiones están en `docs/adr/`, los términos en `docs/GLOSSARY.md` y cada prueba en el `LEEME.md` de su carpeta en `D:`. Los pendientes de cada sesión van en el handoff, en `docs/handoffs/AAAA-MM-DD-<tema>.md`, dentro del repo.
 
 ## 0. Alcance de escritura
 - **Partes del repo:** `index.html` es la versión de fotos en el navegador; `app/` es la app de escritorio de video (pywebview, [ADR 0004](docs/adr/0004-app-de-escritorio-con-pywebview.md)); `herramientas/` guarda los scripts de prueba que se quedan; `launcher/` arma `VisualDrifting.exe`.
