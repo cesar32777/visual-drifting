@@ -82,6 +82,10 @@ _Avoid_: perspectiva (sola), deformación
 Que Geometry se quede pegado a la superficie cuando la cámara se mueve, en lugar de quedar fijo en la pantalla. Requiere tracking.
 _Avoid_: compensación de cámara (esa es para el flujo), tracking
 
+**Environmental patterning**:
+La textura del propio material (barro, corteza, pasto, un muro) reorganizada en motivos: arcos concéntricos estriados, hileras de puntos, encajes. No tiene color propio: se ve grisáceo y translúcido, con el color de lo que hay debajo, y queda fijo sobre la superficie. Es un efecto textural aparte de Geometry, que es un patrón tendido encima con sus propios colores. El nombre es el de PsychonautWiki.
+_Avoid_: jeroglíficos, grabado, encaje fundido, Geometry (para este concepto)
+
 **Color shifting**:
 Variación sutil del tono de todo el cuadro que va y vuelve con el tiempo, distinta en zonas grandes del cuadro. Es un efecto textural.
 _Avoid_: cambio de color, hue shift, manchas
