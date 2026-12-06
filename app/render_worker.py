@@ -24,6 +24,7 @@ import numpy as np
 import OpenEXR
 from PIL import Image, ImageOps
 
+from app import campo_eco
 from app.config import CHECKPOINTS, DEFAULT_SETTINGS, QUALITY, SHADERS_DIR
 from app.library import load_meta, save_meta_atomic
 from app.pase_posicion import PasePosicion
@@ -269,6 +270,9 @@ def _configure_program_static(
         _set_uniform(prog, f"u_{key}", float(settings[key]))
     # Visual acuity enhancement (relieve)
     for key in ("rlAmt", "rlScale", "rlLight"):
+        _set_uniform(prog, f"u_{key}", float(settings[key]))
+    # Symmetrical texture repetition (eco de contornos)
+    for key in ("strAmt", "strSpacing", "strReach", "strFringe", "strGrow"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))
     # Melting y Flowing (ADR 0010)
     for key in ("mlAmt", "mlStripes", "mlPeriod", "mlTravel", "mlHoriz", "mlDir", "mlNear", "mlDepthPh",
@@ -756,6 +760,10 @@ def main() -> int:
         )
         vbo = ctx.buffer(quad.tobytes())
         vao = ctx.simple_vertex_array(prog, vbo, "a_pos")
+        # Campo del eco de contornos (Symmetrical texture repetition): una textura 3D para todo el clip. El del mundo
+        # se lee con el pase de posición, que solo se carga en video.
+        con_pase = kind == "video" and carpeta_posicion_del_item(item_dir, meta) is not None
+        campo_used = campo_eco.atar(ctx, prog, campo_eco.carpeta_del_item(item_dir, meta), con_pase)
 
         pase_used: dict = {}
         posicion_used: dict = {}
@@ -834,6 +842,8 @@ def main() -> int:
                 render_entry["pase_posicion"] = posicion_used
             if capa_info:
                 render_entry["capa_geometry"] = capa_info
+            if campo_used:
+                render_entry["campo_eco"] = campo_used
             if args.calidad != "estandar":
                 render_entry["calidad"] = args.calidad
             fresh_meta = load_meta(item_dir)
@@ -859,6 +869,7 @@ def main() -> int:
                     "pase_uv": pase_used or None,
                     **({"pase_posicion": posicion_used} if posicion_used else {}),
                     **({"capa_geometry": capa_info} if capa_info else {}),
+                    **({"campo_eco": campo_used} if campo_used else {}),
                 },
             }
         )

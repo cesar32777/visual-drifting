@@ -89,6 +89,12 @@ const PARAMS = [
   ['rlAmt',     'Intensidad',  0, 1, 0.01, 0,   'Cuánto más relieve toma lo que ya tiene relieve; lo liso y el cielo no cambian.'],
   ['rlScale',   'Escala',      0, 1, 0.01, 0.4, '0 = grano fino (poros, hojas); 1 = relieve grueso (bloques, piedras).'],
   ['rlLight',   'Luz rasante', 0, 1, 0.01, 0.6, 'Peso de la luz rasante desde arriba a la izquierda, que ilumina un lado de cada relieve y oscurece el otro.'],
+  // Symmetrical texture repetition (eco de contornos): strAmt en 0 lo apaga
+  ['strAmt',     'Intensidad', 0,     1,    0.01,  0,     'Cuánto se ven las líneas que repiten el borde de cada pieza (pide el campo del eco: herramientas/piezas/campo_eco.py).'],
+  ['strSpacing', 'Separación', 0.01,  0.06, 0.001, 0.03,  'Distancia entre líneas, en altos de imagen sobre una superficie cercana (más lejos crece con la distancia).'],
+  ['strReach',   'Alcance',    0.01,  0.3,  0.005, 0.2,   'Hasta dónde se alejan las líneas del borde, en las mismas unidades.'],
+  ['strFringe',  'Fleco',      0,     4,    0.1,   1.5,   'Separación del rojo y el azul a cada lado de la línea, en píxeles; 0 = sin arcoíris.'],
+  ['strGrow',    'Crecimiento', 0,    30,   0.5,   0,     'Segundos que tarda en llegar al alcance desde los bordes, y vuelve a empezar; 0 = fijo.'],
 ];
 const PARAM_BY_KEY = Object.fromEntries(PARAMS.map((p) => [p[0], p]));
 
@@ -128,6 +134,15 @@ const EFFECTS = [
     adv: [],
     presets: [
       ['Relieve', { rlAmt: 0.7, rlScale: 0.4, rlLight: 0.6 }],
+    ],
+  },
+  {
+    id: 'str', name: 'Symmetrical texture repetition', block: 'Textural', amp: 'strAmt', on: 'strOn', card: 'strCard',
+    main: ['strAmt', 'strSpacing', 'strReach'],
+    adv: ['strFringe', 'strGrow'],
+    presets: [
+      ['Loka bleach', { strAmt: 0.9, strSpacing: 0.03, strReach: 0.2, strFringe: 1.5, strGrow: 14 }],
+      ['Fijo', { strAmt: 0.8, strSpacing: 0.03, strReach: 0.2, strFringe: 1.5, strGrow: 0 }],
     ],
   },
   {
@@ -337,6 +352,8 @@ async function initWebGL() {
   }
   gl.uniform1i(U.u_tex, 0);
   gl.uniform1i(U.u_depth, 1);
+  if (U.u_strCampo) gl.uniform1i(U.u_strCampo, CAMPO_UNIT);
+  freeCampoEco();
 
   GPU_MAX_TEX = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   MAX_TEX = Math.min(GPU_MAX_TEX, 4096);
@@ -606,6 +623,59 @@ function makeFloatTarget(w, h) {
   return t;
 }
 
+// Campo del eco de contornos (Symmetrical texture repetition, app/campo_eco.py): una textura 3D R16F para todo el
+// item (con pase de posición, la distancia al borde de pieza en el mundo; en una foto, en la imagen). Va en la unidad
+// CAMPO_UNIT, que queda siempre ocupada (sin campo, con 1 × 1 × 1): dos samplers de distinto tipo en la misma unidad
+// hacen fallar el dibujo.
+const CAMPO_UNIT = 5;
+const campoEco = { tex: null, ready: false, info: null };
+
+function setCampoTexture(w, h, d, data) {
+  if (campoEco.tex) gl.deleteTexture(campoEco.tex);
+  campoEco.tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + CAMPO_UNIT);
+  gl.bindTexture(gl.TEXTURE_3D, campoEco.tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.R16F, w, h, d, 0, gl.RED, gl.HALF_FLOAT, data);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) {
+    gl.texParameteri(gl.TEXTURE_3D, k, gl.CLAMP_TO_EDGE);
+  }
+  gl.activeTexture(gl.TEXTURE0);
+}
+
+function freeCampoEco() {
+  campoEco.ready = false;
+  campoEco.info = null;
+  if (gl) setCampoTexture(1, 1, 1, new Uint16Array(1));
+}
+
+async function loadCampoEco(gen) {
+  const base = `/campo_eco/${encodeURIComponent(currentItem.id)}`;
+  try {
+    const resp = await fetch(`${base}/campo.json`, { cache: 'no-store' });
+    if (!resp.ok) throw new Error(`campo.json: ${resp.status} ${await resp.text()}`);
+    const info = await resp.json();
+    const binResp = await fetch(`${base}/campo.bin`, { cache: 'no-store' });
+    if (!binResp.ok) throw new Error(`campo.bin: ${binResp.status}`);
+    const buf = await binResp.arrayBuffer();
+    if (gen !== loadGeneration) return;
+    const [w, h, d] = info.tamano;
+    if (buf.byteLength !== w * h * d * 2) {
+      throw new Error(`campo.bin no tiene el tamaño de campo.json (${buf.byteLength} bytes)`);
+    }
+    setCampoTexture(w, h, d, new Uint16Array(buf));
+    campoEco.info = info;
+    campoEco.ready = true;
+  } catch (err) {
+    if (gen !== loadGeneration) return;
+    console.error(err);
+    addItemWarning(err.message || String(err));
+  }
+}
+
 function freePasePos() {
   pasePos.ready = false;
   pasePos.gen += 1;
@@ -838,6 +908,15 @@ function draw(seconds) {
     gl.uniform1f(U.u_posOn, on ? 1.0 : 0.0);
     gl.uniform1i(U.u_pos, on ? POS_UNIT : 0);
     gl.uniform1i(U.u_posN, on ? POS_UNIT + 1 : 0);
+  }
+  if (U.u_strModo) {
+    // el campo del mundo se lee con el pase de posición: sin la malla dibujada, el eco queda apagado
+    const ci = campoEco.ready ? campoEco.info : null;
+    gl.uniform1f(U.u_strModo, !ci ? 0.0 : (ci.modo === 'mundo' ? (pasePos.ready ? 1.0 : 0.0) : 2.0));
+    if (ci) {
+      gl.uniform3fv(U.u_strMin, ci.min);
+      gl.uniform3fv(U.u_strMax, ci.max);
+    }
   }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, canvas.width, canvas.height);
@@ -1650,6 +1729,8 @@ function loadImagePromise(url) {
 async function loadItemPreview() {
   const gen = ++loadGeneration;
   freePasePos();
+  freeCampoEco();
+  if (currentItem && currentItem.campo_eco) loadCampoEco(gen);
   lastUploadedVideoTime = -1;
   videoFrameDirty = false;
   plainVideoSize = { w: 0, h: 0 };

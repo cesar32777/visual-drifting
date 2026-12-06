@@ -140,6 +140,10 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
                 self._serve_pase_posicion(req_path[len("/pase_posicion/"):], send_body=send_body)
                 return
 
+            if req_path.startswith("/campo_eco/"):
+                self._serve_campo_eco(req_path[len("/campo_eco/"):], send_body=send_body)
+                return
+
             if req_path.startswith("/media/"):
                 rel = req_path[len("/media/"):]
                 target = _safe_resolve(VIDEOS_DIR, rel)
@@ -193,6 +197,29 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if send_body:
             self.wfile.write(body)
+
+    def _serve_campo_eco(self, rest: str, *, send_body: bool) -> None:
+        """Campo del eco de contornos (app/campo_eco.py): /campo_eco/<item>/campo.json y /campo_eco/<item>/campo.bin.
+        El campo vive fuera del item."""
+        from app import campo_eco, library
+
+        item_id, _, nombre = rest.partition("/")
+        try:
+            item_dir = library._validate_item_id(item_id)
+            carpeta = campo_eco.carpeta_del_item(item_dir, library.load_meta(item_dir))
+        except ValueError:
+            self._send_error_text(HTTPStatus.FORBIDDEN, "Ruta no permitida")
+            return
+        except FileNotFoundError as exc:
+            self._send_error_text(HTTPStatus.NOT_FOUND, str(exc))
+            return
+        if carpeta is None:
+            self._send_error_text(HTTPStatus.NOT_FOUND, "El item no tiene campo del eco")
+            return
+        if nombre not in ("campo.json", "campo.bin"):
+            self._send_error_text(HTTPStatus.NOT_FOUND, "No encontrado")
+            return
+        self._serve_file(carpeta / nombre, allow_range=False, send_body=send_body)
 
     def _send_no_cache_headers(self) -> None:
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")

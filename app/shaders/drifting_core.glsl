@@ -1026,6 +1026,112 @@ float rlGanancia(vec3 c, vec2 q) {
   return g > 1.0 ? min(g, max(1.0, 1.0 / max(max(c.r, max(c.g, c.b)), 1e-3))) : g;
 }
 
+// ---------- Symmetrical texture repetition: eco de contornos ----------
+// El borde de cada pieza de la superficie (una losa, una ventana, el bordillo) se repite hacia adentro y hacia afuera
+// en líneas finas paralelas; dentro de cada pieza salen anillos que siguen su forma. Referencia: Loka «bleach»
+// (D:/drifting-video/pruebas/2026-12-06-referencia-loka-bleach). Las líneas son curvas de nivel de u_strCampo, la
+// distancia al borde de pieza más cercano: herramientas/piezas/campo_eco.py la arma con las piezas de SAM 2 y
+// app/campo_eco.py la carga. Con pase de posición el campo está en el mundo (rejilla esférica alrededor de la cámara
+// 0, leída con el punto de u_pos), así el dibujo queda pegado al mundo como Geometry; en una foto es una capa en la
+// imagen. Sin campo (u_strModo = 0) no hay eco. La versión que leía los bordes de la luma de cada cuadro (T77b) rehacía
+// las líneas en cada cuadro: se corrían 1,4–2,1 px contra 0,1 px de Geometry.
+uniform float u_strAmt;      // intensidad (0 lo apaga por completo)
+uniform float u_strSpacing;  // separación de las líneas, en unidades del campo (u_pos a la distancia de referencia)
+uniform float u_strReach;    // alcance: hasta dónde se alejan del borde, en las mismas unidades
+uniform float u_strFringe;   // fleco de color: R y B corridos esta cantidad de píxeles a cada lado de G
+uniform float u_strGrow;     // crecimiento: s que tarda en cubrir el alcance, y vuelve a empezar (0 = fijo)
+uniform highp sampler3D u_strCampo;
+uniform float u_strModo;       // 0 = sin campo, 1 = campo del mundo (con pase de posición), 2 = campo de la imagen
+uniform vec3 u_strMin, u_strMax;   // rejilla del mundo: extremos de acimut, elevación y ln r
+
+// Distancia al borde de pieza (unidades del campo; ya dividida por la escala de distancia sc del mundo) en el punto
+// del mundo X (campo del mundo) o en q (campo de la imagen).
+float strCampoX(vec3 X) {
+  float r = max(length(X), 1e-6);
+  vec3 e = vec3(atan(X.x, X.z), asin(clamp(X.y / r, -1.0, 1.0)), log(r));
+  return textureLod(u_strCampo, (e - u_strMin) / (u_strMax - u_strMin), 0.0).r;
+}
+float strCampo(vec2 q) {
+  if (u_strModo > 1.5) return textureLod(u_strCampo, vec3(muv(q), 0.5), 0.0).r;
+  return strCampoX(textureLod(u_pos, muv(q), 0.0).xyz);
+}
+
+// Compuerta de silueta (campo del mundo): 0 si a STR_SIL píxeles hay otra superficie. Los puntos del mundo a los dos
+// lados (en x y en y) y el del centro caen en una recta 3D si la superficie es un plano (la recta de la pantalla cae
+// en una recta del plano), aunque el plano esté muy inclinado; delante de un poste o al borde de un tejado, no. Sin
+// ella los anillos de la pared pasan por detrás del poste y lo cruzan en cualquier ángulo: el borde de una silueta
+// depende del punto de vista y no puede estar en el campo del mundo.
+const float STR_SIL = 12.0;    // px
+const float STR_SIL_TOL = 0.01;  // desvío de la recta / distancia a la cámara 0
+float strRecta(vec3 X, vec4 a, vec4 b) {
+  vec3 ab = b.xyz - a.xyz;
+  float t = clamp(dot(X - a.xyz, ab) / max(dot(ab, ab), 1e-12), 0.0, 1.0);
+  float e = length(X - a.xyz - t * ab) / max(length(X), 1e-6);
+  return clamp(2.0 - e / STR_SIL_TOL, 0.0, 1.0) * step(0.5, a.w) * step(0.5, b.w);
+}
+float strSilueta(vec3 X, vec2 q, vec2 qx, vec2 qy) {
+  vec2 ox = STR_SIL * qx, oy = STR_SIL * qy;
+  return strRecta(X, textureLod(u_pos, muv(q + ox), 0.0), textureLod(u_pos, muv(q - ox), 0.0))
+       * strRecta(X, textureLod(u_pos, muv(q + oy), 0.0), textureLod(u_pos, muv(q - oy), 0.0));
+}
+
+// Perfil de una línea de medio ancho hw y antialias aa a distancia x.
+float strLinea(float x, float hw, float aa) { return 1.0 - smoothstep(hw - aa, hw + aa, abs(x)); }
+
+// c = color de la fase en q; qx, qy = derivadas en pantalla de q (main las toma fuera de toda rama). Devuelve el color
+// con las líneas del eco.
+vec3 strAplicar(vec3 c, vec2 q, vec2 qx, vec2 qy) {
+  // Crecimiento: el alcance sube de 0 al máximo en u_strGrow s (desde los bordes hacia afuera) y se apaga al final
+  float g = 1.0;
+  if (u_strGrow > 0.0) {
+    float x = mod(u_time, u_strGrow) / u_strGrow;
+    g = smoothstep(0.0, 0.85, x) * (1.0 - smoothstep(0.92, 1.0, x));
+  }
+  float sp = u_strSpacing, reach = u_strReach * g;
+  if (reach <= 0.0) return c;
+  // superficie: con pase, la cobertura (el cielo queda fuera); sin pase, lo de epSuperficie (saltos de profundidad y
+  // fondo lejano fuera)
+  float surf, d;
+  vec3 X = vec3(0.0);
+  if (u_strModo < 1.5) {
+    vec4 P = textureLod(u_pos, muv(q), 0.0);
+    X = P.xyz;
+    surf = P.w;
+    d = strCampoX(X);
+  } else {
+    float rough = abs(depthAt(q, u_dfine) - depthAt(q, u_dfine + 3.0));
+    surf = (1.0 - smoothstep(0.02, 0.07, rough)) * smoothstep(0.04, 0.30, depthAt(q, u_dfine + 2.0));
+    d = strCampo(q);
+  }
+  if (surf <= 0.0 || d > reach + sp) return c;
+  // cuánto cambia el campo por píxel de pantalla: ancho del antialias y del fleco; en una silueta salta y ahí no hay
+  // línea, y con líneas a menos de ~4 px solo saldría moaré
+  vec2 gd = 0.5 * vec2(strCampo(q + qx) - strCampo(q - qx), strCampo(q + qy) - strCampo(q - qy));
+  float gp = max(length(gd), 1e-6);
+  float vis = smoothstep(3.0, 5.0, sp / gp);
+  if (u_strModo < 1.5 && vis > 0.0) vis *= strSilueta(X, q, qx, qy);
+  if (vis <= 0.0) return c;
+  float kmax = reach / sp + 0.5, hw = 0.1 * sp, aa = 0.7 * gp, frt = u_strFringe * gp;
+  // línea k en d = (k - 1/2) · sp, k >= 1: la primera copia a media separación del borde (el borde mismo ya está en
+  // la imagen); R corrida frt hacia afuera del borde y B hacia adentro; las últimas copias se apagan
+  vec3 lin;
+  float ring = 1.0;
+  for (int i = 0; i < 3; i++) {
+    float x = d + 0.5 * sp + (float(i) - 1.0) * frt;
+    float k = max(floor(x / sp + 0.5), 1.0);
+    float w = (1.0 - smoothstep(kmax - 1.0, kmax + 0.5, k)) * max(1.0 - 0.06 * k, 0.0);
+    lin[i] = w * strLinea(x - k * sp, hw, aa);
+    if (i == 1) ring = k;
+  }
+  float a = u_strAmt * surf * vis;
+  float lmax = max(lin.r, max(lin.g, lin.b));
+  if (a * lmax <= 0.0) return c;
+  // cada copia con su tono (como las de Loka): del crema del borde a la paleta de Geometry hacia afuera
+  vec3 tint = mix(vec3(0.95, 0.88, 0.75), geoPalette(0.17 * ring + 0.03 * u_time), 0.6);
+  vec3 res = c * (1.0 - 0.35 * a * lmax) + a * lin * (0.25 + 0.85 * tint);
+  return clamp(res, 0.0, 1.0);
+}
+
 // Capa de Geometry (ADR 0003): Geometry no es una capa encima (el velo tiñe la imagen y la fusión
 // la ilumina), así que la capa se despeja contra el fondo conocido b = el mismo cuadro sin Geometry.
 // Se busca el alfa más chico tal que alfa * C + (1 - alfa) * b = o con C dentro de [0, 1]: fuera de
@@ -1193,6 +1299,19 @@ void main() {
   // 5. Efectos texturales antes del drifting (ADR 0005): Geometry se pinta sobre cada fase en su
   //    coordenada de origen, antes de mezclarlas. El patrón queda en la textura y el drifting lo
   //    arrastra y lo deforma igual que a la foto.
+  //    Symmetrical texture repetition (eco de contornos) va primero: sus líneas son parte de la superficie, y
+  //    Geometry, Environmental patterning y los colores se pintan encima. Entra también en el fondo de la capa.
+  if (u_strAmt > 0.0 && u_strModo > 0.0) {
+    vec2 qA = s + oA, qB = s + oB;
+    vec2 qAx = dFdx(qA), qAy = dFdy(qA), qBx = dFdx(qB), qBy = dFdy(qB);
+    // Las dos fases pasan por un solo strAplicar en un bucle (tamaño del shader en ANGLE: ver epPlano)
+    for (int f = 0; f < 2; f++) {
+      bool b = f == 1;
+      if (b && oA == oB) { colB = colA; break; }
+      vec3 r = strAplicar(b ? colB : colA, b ? qB : qA, b ? qBx : qAx, b ? qBy : qAy);
+      if (b) colB = r; else colA = r;
+    }
+  }
   vec3 sinA = colA, sinB = colB;
   if (u_geoAmt > 0.0) {
     colA = geoConPase(colA, s + oA);
