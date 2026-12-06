@@ -629,12 +629,14 @@ uniform float u_epEpisode;   // duración de cada aparición, s
 uniform float u_epCalm;      // calma entre apariciones, s (0 = siempre visible)
 
 const float EP_TAU = 6.2831853;
-// Grabado liso: cuánto oscurece una línea (fracción de la luminancia) con intensidad 1. Grano: el
+// Grabado liso: cuánto aclara u oscurece el motivo (fracción de la luminancia) con intensidad 1. Grano: el
 // desvío de cada píxel respecto de su promedio local se reparte según el motivo, amplificado EP_GRANO.
-const float EP_BASE = 0.14, EP_GRANO = 4.0;
+const float EP_BASE = 0.34, EP_GRANO = 4.0;
 // Hasta la distancia de referencia (la mediana del cuadro 0 con pase; sin pase, la de geoPos) el motivo va
 // a su tamaño; más lejos crece una octava por cada doble de distancia, hasta EP_LOD_MAX octavas.
 const float EP_LOD_MAX = 5.0;
+// Capas de motivos que se cruzan: cada una con su giro, su tamaño y su trozo del dibujo.
+const mat2 EP_R1 = mat2(-0.416, 0.909, -0.909, -0.416), EP_R2 = mat2(-0.575, -0.818, 0.818, -0.575);
 
 // Una componente de periodo T (en celdas) vista con una huella f por píxel en su dirección: se apaga
 // hacia su promedio antes de que el periodo baje de ~2,5 px, en vez de hacer moaré.
@@ -652,80 +654,91 @@ float epSeg(vec2 p, vec2 a, vec2 b) {
   return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
 }
 
-// Motivos en la coordenada de superficie c (1 = una celda). Malla con centros movidos por hash, sin
-// espejos ni periodo: cada celda lleva un abanico (un sector de anillos alrededor de su centro, con
-// radios, eje, abertura y achatado al azar) partido en bandas concéntricas. Cada banda elige por hash
-// su relleno: estrías (líneas finas concéntricas), hileras de puntos, festón de encaje, signos de
-// trazos o nada. Donde dos abanicos se cruzan, uno tapa al otro como una escama (gana el de más
-// prioridad, sin depender del orden del bucle). Un tercio de las celdas lleva en cambio un zarcillo:
-// una sola banda estriada, angosta y larga, que se suma encima. dcx, dcy = derivadas de c en pantalla
-// (cada componente se apaga con la huella en su propia dirección). seed cambia todos los motivos.
-// Devuelve la tinta con signo: < 0 oscurece (líneas grabadas), > 0 aclara (puntos), 0 = sin motivo.
-float epMotivos(vec2 c, vec2 dcx, vec2 dcy, float seed) {
-  vec2 ic = floor(c), fc = c - ic;
+// Una capa de motivos en la coordenada de superficie c (1 = una celda; ningún motivo pasa de media
+// celda de radio, así bastan las 4 celdas vecinas). Centros movidos por hash, sin espejos ni periodo:
+// cada celda lleva un abanico (un sector de anillos con radios, eje, abertura y achatado al azar) partido
+// en bandas concéntricas. El radio ondula con un ruido propio de cada motivo y las bandas no miden todas
+// lo mismo, así ningún arco es un círculo ni se repite. Cada banda lleva un lavado (un tono más claro o
+// más oscuro, translúcido) y elige por hash su relleno: estrías, hileras de puntos al tresbolillo, festón
+// de encaje, signos de trazos o nada. nt = ruido del trazo (±0,5): engorda y adelgaza las líneas, cambia
+// el tamaño de los puntos y corta el dibujo a trechos. Donde dos abanicos de la misma capa se cruzan, uno
+// tapa al otro como una escama; las capas entre sí no se tapan (ver epJunta). dcx, dcy = derivadas de c
+// en pantalla (cada componente se apaga con la huella en su propia dirección). seed cambia los motivos.
+// Devuelve la tinta con signo: < 0 oscurece, > 0 aclara, 0 = sin motivo.
+float epMotivos(vec2 c, vec2 dcx, vec2 dcy, float seed, float nt, float bs) {
+  vec2 ib = floor(c - 0.5), fb = c - ib;
   vec2 sd = vec2(131.0, 57.0) * seed;
-  float num = 0.0, den = 0.0, cov = 0.0, Mz = 0.0;
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
+  float num = 0.0, den = 0.0, cov = 0.0;
+  float gr = clamp(0.5 + nt, 0.0, 1.0);                     // grosor del trazo en este punto
+  for (int j = 0; j <= 1; j++) {
+    for (int i = 0; i <= 1; i++) {
       vec2 g = vec2(float(i), float(j));
-      vec2 id = ic + g + sd;
-      vec2 d = fc - g - vec2(hash(id), hash(id + vec2(31.0, 17.0)));
-      float dd = dot(d, d);
-      if (dd >= 1.0) continue;                              // ningún motivo pasa de 1 celda de radio
-      float h2 = hash(id + vec2(59.0, 83.0));
-      if (dd >= 1.04 * mix(0.72, 0.99, h2) * mix(0.72, 0.99, h2)) continue;   // fuera de su radio (el achatado solo aleja)
-      float h3 = hash(id + vec2(101.0, 43.0));
-      // achatado: el motivo se comprime hasta 1/1,5 en una dirección al azar (arcos de elipse)
-      float aq = EP_TAU * fract(h2 * 91.3), eq = 0.5 * fract(h3 * 47.9);
+      vec2 id = ib + g + sd;
+      vec2 d = fb - g - vec2(hash(id), hash(id + vec2(31.0, 17.0)));
+      if (dot(d, d) >= 0.25) continue;                      // ningún motivo pasa de media celda de radio
+      float h2 = hash(id + vec2(59.0, 83.0)), h3 = hash(id + vec2(101.0, 43.0));
+      // achatado: el motivo se comprime hasta 1/1,3 en una dirección al azar (arcos de elipse)
+      float aq = EP_TAU * fract(h2 * 91.3), eq = 0.3 * fract(h3 * 47.9);
       vec2 nq = vec2(cos(aq), sin(aq));
       d += eq * nq * dot(nq, d);
       vec2 ex = dcx + eq * nq * dot(nq, dcx), ey = dcy + eq * nq * dot(nq, dcy);
-      float r = length(d);
-      bool zar = h3 < 0.24;
-      float r1 = mix(0.72, 0.99, h2);
-      float bw = zar ? mix(0.05, 0.09, fract(h2 * 17.3)) : mix(0.06, 0.11, fract(h2 * 17.3));
-      float nb = zar ? 1.0 : floor(r1 * mix(0.60, 0.90, fract(h3 * 29.1)) / bw);
+      float rr = length(d);
+      // orgánico: el radio ondula (±8 %) con un ruido propio del motivo
+      float r = rr * (1.0 + 0.12 * noised(d * 3.3 + 37.0 * vec2(h2, h3), 0.0).x);
+      float r1 = mix(0.36, 0.44, h2);
+      float bw = bs * mix(0.020, 0.040, fract(h2 * 17.3));
+      float nb = floor(r1 * mix(0.72, 0.97, fract(h3 * 29.1)) / bw);
       float r0 = r1 - nb * bw;
-      float lw = 0.10 * bw;                                 // media línea de borde por fuera del anillo
-      if (r <= r0 - lw || r >= r1 + lw) continue;
+      if (r <= r0 || r >= r1) continue;
       float ax = EP_TAU * fract(h3 * 71.7);
       vec2 dir = vec2(cos(ax), sin(ax));                    // eje del sector
-      vec2 rh = d / r, th = vec2(-rh.y, rh.x);
+      vec2 rh = d / rr, th = vec2(-rh.y, rh.x);
       float ca = dot(rh, dir);
-      float semi = zar ? mix(0.6, 1.5, fract(h2 * 53.9)) : mix(1.5, 3.4, fract(h2 * 53.9));
-      float soft = zar ? 0.30 : 0.05;                       // el zarcillo se afina hacia las puntas
+      float semi = mix(2.0, 3.6, fract(h2 * 53.9));
       float cs = semi > 3.0 ? -2.0 : cos(semi);             // abertura de más de ~170°: el anillo entero
-      float w = smoothstep(cs - soft, cs + soft, ca);
+      float w = smoothstep(cs - 0.12, cs + 0.12, ca);       // el sector se desvanece hacia sus lados
       if (w <= 0.0) continue;
+      w *= smoothstep(0.0, 0.5 * bw, min(r - r0, r1 - r));  // y hacia sus bordes de dentro y de fuera
 
+      // bandas de ancho desigual: la coordenada radial se estira y se encoge (±40 %)
       float rho = (r - r0) / bw;
+      rho += 0.20 * sin(2.0 * rho + EP_TAU * h3) - 0.20 * sin(EP_TAU * h3);
       float b = clamp(floor(rho), 0.0, nb - 1.0);
       float be = rho - b, bc = clamp(be, 0.0, 1.0);         // 0..1 a lo ancho de la banda
-      float fr = length(vec2(dot(ex, rh), dot(ey, rh)));    // huella a lo ancho de la banda
-      float ft = length(vec2(dot(ex, th), dot(ey, th)));    // huella a lo largo del arco
+      float fr = 1.4 * length(vec2(dot(ex, rh), dot(ey, rh)));    // huella a lo ancho de la banda
+      float ft = 1.4 * length(vec2(dot(ex, th), dot(ey, th)));    // huella a lo largo del arco
       float fm = max(fr, ft);
-      float hb = zar ? 0.27 * fract(h3 * 13.7) : hash(id + vec2(7.0 * b + 3.0, 13.0 * b + 5.0));
+      float hb = hash(id + vec2(7.0 * b + 3.0, 13.0 * b + 5.0));
       float px = fr / bw;                                   // un píxel, en anchos de banda
-      // borde de la banda: una línea grabada
-      float m = -epLinea(min(abs(be), abs(be - 1.0)), 0.13, px) * epFade(fr, 0.4 * bw);
-      if (hb < 0.28) {
+      bool claro = fract(h2 * 23.1) < 0.65;                 // 2 de cada 3 motivos van en claro sobre el material
+      float pol = claro ? 1.0 : -1.0;
+      // el trazo se corta a trechos
+      float corte = smoothstep(-0.34, -0.10, nt + 0.30 * (hb - 0.5));
+      // lavado de la banda y su borde: una línea fina
+      float fb1 = epFade(fr, bw);
+      float lav = 0.45 * (fract(hb * 61.7) - 0.45) * fb1;
+      float m = pol * epLinea(min(abs(be), abs(be - 1.0)), 0.07 + 0.09 * gr, px) * epFade(fr, 0.4 * bw);
+      if (hb < 0.20) {
         // estrías: líneas concéntricas dentro de la banda (los bordes son dos de ellas)
-        float ns = (zar ? 3.0 : 2.0) + floor(3.0 * fract(hb * 37.7));
+        float ns = 2.0 + floor(3.0 * fract(hb * 37.7));
         float qs = be * ns;
-        m = -epLinea(abs(qs - floor(qs + 0.5)) / ns, 0.24 / ns, px) * epFade(fr, bw / ns);
-      } else if (hb < 0.92) {
+        m = pol * epLinea(abs(qs - floor(qs + 0.5)) / ns, (0.14 + 0.14 * gr) / ns, px) * epFade(fr, bw / ns);
+      } else if (hb < 0.86) {
         float phi = atan(dot(rh, vec2(-dir.y, dir.x)), ca); // ángulo desde el eje del sector
         float rm = r0 + (b + 0.5) * bw;
-        float u = phi * max(floor(rm / bw + 0.5), 1.0);     // celdas casi cuadradas a lo largo del arco
-        if (hb < 0.62) {
-          // una, dos o tres hileras de puntos
-          float k = hb < 0.38 ? 1.0 : (hb < 0.52 ? 2.0 : 3.0);
-          m += (1.0 - smoothstep(0.16, 0.30, length(fract(vec2(u, bc) * k) - 0.5))) * epFade(fm, 0.6 * bw / k);
+        float u = phi * max(floor(EP_TAU * rm / bw + 0.5), 1.0) / EP_TAU;   // celdas casi cuadradas; cierran la vuelta
+        if (hb < 0.66) {
+          // una, dos o tres hileras de puntos al tresbolillo, de tamaño desigual
+          float k = hb < 0.36 ? 1.0 : (hb < 0.53 ? 2.0 : 3.0);
+          float fila = floor(bc * k);
+          float rd = 0.15 + 0.20 * gr;
+          m += (1.0 - smoothstep(0.5 * rd, rd, length(fract(vec2(u * k + 0.5 * fila, bc * k)) - 0.5))) * epFade(fm, 0.6 * bw / k);
+          if (claro) lav -= 0.08 * fb1;                     // puntos claros sobre la banda un poco más oscura
         } else if (hb < 0.78) {
           // festón de encaje: arquitos apoyados en el borde interior, con un punto dentro
           float arc = 0.12 + 0.70 * abs(sin(3.1415927 * u));
           float fe = epFade(fm, 0.35 * bw);
-          m -= (1.0 - smoothstep(0.05, 0.11, abs(bc - arc))) * fe;
+          m += pol * (1.0 - smoothstep(0.04, 0.10, abs(bc - arc))) * fe;
           m += (1.0 - smoothstep(0.08, 0.16, length(vec2(fract(u) - 0.5, bc - 0.36)))) * fe;
         } else {
           // signos: un trazo por celda del arco, armado con los bits de su hash
@@ -738,39 +751,98 @@ float epMotivos(vec2 c, vec2 dcx, vec2 dcy, float seed) {
           if (fract(hg * 4.0) < 0.5) ds = min(ds, epSeg(gq, vec2(xs, 0.52), vec2(xo, fract(hg * 8.0) < 0.5 ? 0.52 : 0.68)));
           if (fract(hg * 16.0) < 0.5) ds = min(ds, epSeg(gq, vec2(xs, 0.22), vec2(xo, 0.40)));
           if (fract(hg * 32.0) < 0.4) ds = min(ds, length(gq - vec2(xo, 0.24)) - 0.03);
-          if (fract(hg * 64.0) > 0.15) m -= (1.0 - smoothstep(0.045, 0.085, ds)) * epFade(fm, 0.3 * bw);
+          if (fract(hg * 64.0) > 0.15) m += pol * (1.0 - smoothstep(0.04, 0.08, ds)) * epFade(fm, 0.3 * bw);
         }
       }
-      if (fract(h2 * 23.1) < 0.4) m = -m;                   // 4 de cada 10 motivos van en claro sobre el material
-      if (zar) {
-        Mz += w * m;
-      } else {
-        float e = w * exp2(24.0 * fract(h3 * 7.7));         // prioridad de la escama
-        num += e * m;
-        den += e;
-        cov = max(cov, w);
-      }
+      m = m * corte + lav;
+      float e = w * exp2(24.0 * fract(h3 * 7.7));           // prioridad de la escama
+      num += e * m;
+      den += e;
+      cov = max(cov, w);
     }
   }
-  return clamp(cov * num / max(den, 1e-9) + Mz, -1.0, 1.0);
+  return cov * num / max(den, 1e-9);
 }
 
-// Los motivos de un plano. u = coordenada del plano sin girar; ux, uy = sus derivadas en pantalla.
+// Zarcillos: cintas anchas y translúcidas que siguen líneas de flujo curvas. Las líneas de flujo del
+// rotacional de un ruido son sus curvas de nivel: cada cinta es una franja entre dos niveles (su ancho
+// cambia con la pendiente del ruido), estriada a lo largo, que se afina hasta cerrarse donde am baja.
+// p = coordenada ya en el campo de ruido; px, py = sus derivadas en pantalla; am = cuánto queda de la
+// cinta en este punto (0..1); va = cuánta veta lleva el campo fuera de las cintas (0..1): las mismas
+// curvas de nivel, más juntas, finas y tenues; sd cambia las cintas.
+float epCinta(vec2 p, vec2 px, vec2 py, float am, float va, vec2 sd) {
+  vec3 n = noised(p, 0.0);
+  float t = 5.0 * n.x + 16.0;
+  float il = floor(t), f = t - il;
+  float hl = hash(vec2(il, 5.0) + sd);
+  float ft = 5.0 * length(vec2(dot(n.yz, px), dot(n.yz, py)));   // huella de un píxel, en niveles
+  // vetas: curvas de nivel finas y tenues entre las cintas, como la veta de la madera
+  float tv = 6.0 * t;
+  float veta = 0.32 * va * epLinea(abs(tv - floor(tv + 0.5)), 0.14, 6.0 * ft) * epFade(6.0 * ft, 1.0);
+  if (hl > 0.62 || am <= 0.0) return veta;
+  float an = mix(0.25, 0.60, fract(hl * 13.7)) * am;        // ancho de la cinta, en niveles
+  float q = (f - 0.5) / an;                                 // -0,5..0,5 a lo ancho
+  float dentro = (1.0 - smoothstep(0.38, 0.5, abs(q))) * epFade(ft, an);
+  if (dentro <= 0.0) return veta;
+  float ns = 3.0 + floor(4.0 * fract(hl * 37.7));           // estrías a lo largo
+  float qs = q * ns;
+  float lin = epLinea(abs(qs - floor(qs + 0.5)) / ns, 0.22 / ns, ft / an) * epFade(ft, an / ns);
+  return (1.0 - dentro) * veta + (fract(hl * 7.3) < 0.7 ? 1.0 : -1.0) * dentro * (0.22 + 0.60 * lin);
+}
+
+// Las capas se suman y la suma se satura con suavidad: donde se cruzan se ven las dos, ninguna tapa a otra.
+float epJunta(vec4 L) {
+  float S = L.x + L.y + L.z + L.w;
+  return clamp(S * inversesqrt(1.0 + 0.5 * S * S), -1.0, 1.0);
+}
+
+// Las capas de un plano, sin juntar: xyz = tres capas de motivos (tamaño ×1, ×1,6 y ×2,5, cada una con
+// su giro) y w = las cintas (dos campos que se cruzan). u = coordenada del plano sin girar; ux, uy = sus
+// derivadas en pantalla.
 // kf = octava de tamaño del punto (ver envPattern): el motivo crece 2^k, y entre dos octavas vecinas se
 // funden los dos dibujos en un tramo corto. Como kf sale del punto del mundo y no de la huella en
 // pantalla, la costura entre octavas también queda pegada a la superficie: al acercarse la cámara ningún
-// dibujo se cambia por otro. Una ondulación lenta saca los arcos del círculo perfecto.
-float epPlano(vec2 u, vec2 off, vec2 ux, vec2 uy, float kf, float seed) {
+// dibujo se cambia por otro. Un ruido lento deforma el dominio (cada capa hacia otro lado) y otro más
+// fino hace irregular el trazo; los dos van en la coordenada de superficie, así todo sigue fijo al mundo.
+vec4 epPlano(vec2 u, vec2 off, vec2 ux, vec2 uy, float kf, float seed) {
   float k0 = floor(kf), a = smoothstep(0.4, 0.6, kf - k0);
-  float M = 0.0;
+  vec2 sd = vec2(131.0, 57.0) * seed;
+  vec4 L = vec4(0.0);
   for (int j = 0; j < 2; j++) {
     float w = j == 0 ? 1.0 - a : a;
     if (w < 1e-3) continue;
     float k = k0 + float(j), S = exp2(-k);
     vec2 c = GEO_ROT * (u * S) + off + 19.0 * k;            // cada octava, otro trozo del dibujo
-    M += w * epMotivos(c + 0.08 * noised(c * 0.5 + vec2(5.3, 9.1), 0.0).yz, GEO_ROT * (ux * S), GEO_ROT * (uy * S), seed);
+    vec2 cx = GEO_ROT * (ux * S), cy = GEO_ROT * (uy * S);
+    vec3 wv = noised(c * 0.45 + vec2(5.3, 9.1), 0.0);       // ondulación lenta del dominio
+    vec3 nt = noised(c * 4.7 + vec2(2.9, 7.7), 0.0);        // irregularidad del trazo
+    vec2 dw = 0.16 * wv.yz;
+    // Las capas van en bucles con el cuerpo compartido (no tres copias de epMotivos): en ANGLE/D3D11 el
+    // shader con cada capa escrita aparte no enlazaba (el HLSL traducido salía demasiado grande para fxc).
+    vec4 Lk = vec4(0.0);
+    for (int i = 0; i < 3; i++) {
+      // capa i: tamaño, giro, hacia dónde la deforma el ruido, trozo del dibujo, ruido del trazo y ancho de banda
+      float es = i == 0 ? 0.50 : (i == 1 ? 0.80 : 1.25);
+      mat2 R = i == 0 ? mat2(1.0) : (i == 1 ? EP_R1 : EP_R2);
+      vec2 dwi = i == 0 ? dw : (i == 1 ? vec2(-dw.y, dw.x) : -dw);
+      vec2 oi = i == 0 ? vec2(0.0) : (i == 1 ? vec2(41.0, 13.0) : vec2(-23.0, 67.0));
+      float nti = i == 0 ? nt.x : 0.3 * (i == 1 ? nt.y : nt.z);
+      float bs = i == 0 ? 1.0 : (i == 1 ? 1.25 : 1.6);
+      float m = epMotivos(R * (es * (c + dwi)) + oi, R * (es * cx), R * (es * cy), seed, nti, bs);
+      if (i == 0) Lk.x = m; else if (i == 1) Lk.y = m; else Lk.z = m;
+    }
+    for (int i = 0; i < 2; i++) {
+      // dos campos de cintas que se cruzan; solo el primero lleva vetas
+      float es = i == 0 ? 0.40 : 0.62;
+      mat2 R = i == 0 ? mat2(1.0) : EP_R1;
+      vec2 oi = i == 0 ? vec2(8.7, 3.1) : vec2(31.9, 77.3);
+      float am = smoothstep(-0.20, 0.15, i == 0 ? wv.x : 0.4 * wv.y);
+      float va = i == 0 ? smoothstep(-0.10, 0.20, 0.4 * wv.z) : 0.0;
+      Lk.w += epCinta(R * (es * c) + oi, R * (es * cx), R * (es * cy), am, va, sd + 9.0 * float(i));
+    }
+    L += w * Lk;
   }
-  return M;
+  return L;
 }
 
 // Superficie del punto q: las mismas coordenadas y el mismo reparto triplanar de Geometry. P sale ya en
@@ -815,11 +887,18 @@ vec2 envPattern(vec3 tex, vec2 q, vec3 P, vec3 Px, vec3 Py, vec3 w, float surf, 
   }
   if (env <= 0.0 || surf <= 0.0) return vec2(1.0, 0.0);
   // cada plano con su desplazamiento: los motivos de una cara no siguen en la otra
-  float M = 0.0;
-  if (w.z > 0.0) M += w.z * epPlano(P.xy, vec2(11.3, 4.7), Px.xy, Py.xy, kf, seed);
-  if (w.y > 0.0) M += w.y * epPlano(P.xz, vec2(3.7, 21.3), Px.xz, Py.xz, kf, seed);
-  if (w.x > 0.0) M += w.x * epPlano(P.zy, vec2(27.1, 15.9), Px.zy, Py.zy, kf, seed);
-  M *= surf;
+  // (un solo epPlano dentro de un bucle, por el tamaño del shader en ANGLE: ver epPlano)
+  vec4 Lp = vec4(0.0);
+  for (int i = 0; i < 3; i++) {
+    float wi = i == 0 ? w.z : (i == 1 ? w.y : w.x);
+    if (wi <= 0.0) continue;
+    vec2 u = i == 0 ? P.xy : (i == 1 ? P.xz : P.zy);
+    vec2 ux = i == 0 ? Px.xy : (i == 1 ? Px.xz : Px.zy);
+    vec2 uy = i == 0 ? Py.xy : (i == 1 ? Py.xz : Py.zy);
+    vec2 off = i == 0 ? vec2(11.3, 4.7) : (i == 1 ? vec2(3.7, 21.3) : vec2(27.1, 15.9));
+    Lp += wi * epPlano(u, off, ux, uy, kf, seed);
+  }
+  float M = epJunta(Lp) * surf;
 
   // «Hecho del material»: el desvío de cada píxel respecto de su promedio local (su grano) conserva el
   // tamaño pero toma el signo del motivo, y encima va un grabado liso proporcional a la luminancia.
@@ -961,9 +1040,16 @@ void main() {
     epSuperficie(s + oA, pA, tA, sfA, kA);
     epSuperficie(s + oB, pB, tB, sfB, kB);
     vec3 pAx = dFdx(pA), pAy = dFdy(pA), pBx = dFdx(pB), pBy = dFdy(pB);
-    vec2 eA = envPattern(sinA, s + oA, pA, pAx, pAy, tA, sfA, kA), eB = eA;
-    // donde el flujo no mueve nada las dos fases leen el mismo punto: el motivo se calcula una vez
-    if (oA != oB) eB = envPattern(sinB, s + oB, pB, pBx, pBy, tB, sfB, kB);
+    // Las dos fases pasan por un solo envPattern dentro de un bucle (tamaño del shader en ANGLE: ver
+    // epPlano). Donde el flujo no mueve nada las dos fases leen el mismo punto: el motivo se calcula una vez.
+    vec2 eA = vec2(1.0, 0.0), eB = eA;
+    for (int f = 0; f < 2; f++) {
+      bool b = f == 1;
+      if (b && oA == oB) { eB = eA; break; }
+      vec2 e = envPattern(b ? sinB : sinA, s + (b ? oB : oA), b ? pB : pA, b ? pBx : pAx, b ? pBy : pAy,
+                          b ? tB : tA, b ? sfB : sfA, b ? kB : kA);
+      if (b) eB = e; else eA = e;
+    }
     colA = epAplicar(colA, eA); sinA = epAplicar(sinA, eA);
     colB = epAplicar(colB, eB); sinB = epAplicar(sinB, eB);
   }
