@@ -267,6 +267,9 @@ def _configure_program_static(
     # Environmental patterning
     for key in ("epAmt", "epScale", "epGrain", "epGray", "epEpisode", "epCalm"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))
+    # Visual acuity enhancement (relieve)
+    for key in ("rlAmt", "rlScale", "rlLight"):
+        _set_uniform(prog, f"u_{key}", float(settings[key]))
     # Melting y Flowing (ADR 0010)
     for key in ("mlAmt", "mlStripes", "mlPeriod", "mlTravel", "mlHoriz", "mlDir", "mlNear", "mlDepthPh",
                 "flAmt", "flScale", "flTwist", "flTwistSpeed", "flEpisode", "flCalm"):

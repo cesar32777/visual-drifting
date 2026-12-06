@@ -953,6 +953,79 @@ vec3 epAplicar(vec3 c, vec2 e) {
   return mix(c, vec3(luma(c)), e.y);
 }
 
+// ---------- Visual acuity enhancement (relieve) ----------
+// Lo que ya tiene relieve se ve con más relieve. Textural, en la coordenada de origen, y solo luminancia
+// (una ganancia por píxel, así el tono y la saturación no cambian). Dos fuentes de relieve a escala
+// media que se suman: (a) el detalle de la imagen, luma del mip fino menos su promedio en un anillo;
+// (b) ese promedio como altura, iluminado con una luz rasante desde arriba a la izquierda (el
+// «repujado» de las referencias). No usa la normal del pase de posición: los bultos de 10-20 px de la
+// malla salían como manchas en los muros lisos (T78); así vale igual con y sin pase.
+// Más relieve donde ya hay: la ganancia es proporcional al desvío, y un umbral suave (0,03-0,07 de luma)
+// deja lo liso y el cielo intactos (su desvío no pasa de ~0,01). Sin halos: el promedio del anillo es
+// bilateral (las lecturas que difieren mucho del centro, las del otro lado de un borde fuerte, casi no
+// cuentan), así el lado claro de un tejado no se aclara contra el cielo; y donde el anillo es todo borde
+// (contraste muy grande) el efecto se apaga. Medido en 2026-12-06-relieve (T78).
+// Bordes de contraste medio (T78b): el anillo se lee en un mip más grueso que el centro, así que junto a un
+// objeto delgado u oscuro (el farol) el promedio sale más oscuro aunque el píxel sea pared lisa, y el
+// bilateral no lo separa porque en ese mip el contraste ya bajó: salía un contorno claro. Ahora el detalle
+// (a) pasa por una compuerta de simetría: con el centro en el mismo mip que el anillo, se mira cada par de
+// lecturas opuestas; una cresta o un valle (la textura) difiere de los dos lados con el mismo signo, el
+// píxel junto a un borde solo de uno. La luz (b) se satura en 0,02 (el gradiente de una silueta es mucho
+// mayor que el de la textura), pasa por la misma compuerta y se apaga donde el rango del anillo pasa de
+// 0,08-0,16 (el borde de un globo claro sobre la pared salía como un arco claro).
+uniform float u_rlAmt;       // intensidad (0 lo apaga por completo)
+uniform float u_rlScale;     // escala: 0 = grano fino, 1 = relieve grueso
+uniform float u_rlLight;     // peso de la luz rasante (b) frente al detalle (a)
+const float RL_C0 = 0.035, RL_C1 = 0.07, RL_G = 5.3, RL_S = 0.13, RL_SIGR = 0.15;
+const float RL_SIM0 = 0.03, RL_SIM1 = 0.2, RL_LUZ = 0.02;
+float rlGanancia(vec3 c, vec2 q) {
+  // nivel del mip fino, independiente de la resolución: u_lod = log2(lado mayor / 256)
+  float lf = max(0.0, u_lod - 2.9 + mix(0.3, 3.5, u_rlScale)), lc = lf + 1.0;
+  vec2 e = u_texel * exp2(lf) * 2.5;                                 // radio del anillo: 2,5 texeles del mip fino
+  float Lf = luma(textureLod(u_tex, muv(q), lf).rgb);
+  float Lc = luma(textureLod(u_tex, muv(q), lc).rgb);                // centro en el mip del anillo (simetría)
+  // anillo de 8 lecturas en el mip lf + 1, en 4 pares opuestos, con peso bilateral: promedio y gradiente del
+  // mismo lado del borde
+  float sw = 0.0, swl = 0.0, lo = 1.0, hi = 0.0, sl = 0.0, dp = 0.0;
+  vec2 swd = vec2(0.0), swld = vec2(0.0);
+  for (int i = 0; i < 4; i++) {
+    float a = 0.7853982 * float(i) + 0.3926991;
+    vec2 dir = vec2(cos(a), sin(a));
+    float l1 = luma(textureLod(u_tex, muv(q + dir * e), lc).rgb);
+    float l2 = luma(textureLod(u_tex, muv(q - dir * e), lc).rgb);
+    float k1 = (l1 - Lf) / RL_SIGR, w1 = exp(-k1 * k1);
+    float k2 = (l2 - Lf) / RL_SIGR, w2 = exp(-k2 * k2);
+    sw += w1 + w2; swl += w1 * l1 + w2 * l2;
+    swd += (w1 - w2) * dir; swld += (w1 * l1 - w2 * l2) * dir;
+    lo = min(lo, min(l1, l2)); hi = max(hi, max(l1, l2));
+    sl += l1 + l2;
+    // par de cresta o valle: el centro difiere de los dos lados con el mismo signo; cuenta el menor
+    float u1 = Lc - l1, u2 = Lc - l2;
+    dp += u1 * u2 > 0.0 ? sign(u1) * min(abs(u1), abs(u2)) : 0.0;
+  }
+  float m = swl / max(sw, 1e-3);
+  vec2 gr = (swld - m * swd) * 0.25;
+  // compuerta de simetría: detalle por pares frente al detalle con el promedio simple (~1 en una cresta,
+  // ~0 junto a un borde)
+  float gt = smoothstep(RL_SIM0, RL_SIM1, abs(dp * 0.25) / (abs(Lc - sl * 0.125) + 0.01));
+  // (b) luz desde arriba a la izquierda (y hacia abajo en la imagen): se ilumina la cara que mira a la luz,
+  // la que sube hacia la derecha y hacia abajo
+  float Dl = u_rlLight * 0.7071 * (gr.x + gr.y);
+  Dl = RL_LUZ * tanh(Dl / RL_LUZ) * gt;
+  Dl *= 1.0 - smoothstep(0.08, 0.16, hi - lo);                       // anillo con rango de silueta (globo): sin luz
+  float q8 = clamp(sw * 0.5, 0.0, 1.0);                              // casi sin vecinos parecidos: no se toca
+  float Dv = (Lf - m + Dl) * q8;                                     // desvío sin compuerta: decide qué es liso
+  float D = (gt * (Lf - m) + Dl) * q8;                               // (a) detalle a escala media + (b)
+  float d = u_rlAmt * RL_G * D * smoothstep(RL_C0, RL_C1, abs(Dv)); // proporcional, sin lo liso
+  float s = u_rlAmt * RL_S;
+  d = s * tanh(d / s);                                               // saturación suave del desvío
+  d *= 1.0 - smoothstep(0.40, 0.70, hi - lo);                        // anillo todo borde: sin halo
+  float L = luma(c);
+  float g = max(L + d, 0.0) / max(L, 1e-3);
+  // al aclarar, ningún canal pasa de 1: recortar un canal cambiaría el tono
+  return g > 1.0 ? min(g, max(1.0, 1.0 / max(max(c.r, max(c.g, c.b)), 1e-3))) : g;
+}
+
 // Capa de Geometry (ADR 0003): Geometry no es una capa encima (el velo tiñe la imagen y la fusión
 // la ilumina), así que la capa se despeja contra el fondo conocido b = el mismo cuadro sin Geometry.
 // Se busca el alfa más chico tal que alfa * C + (1 - alfa) * b = o con C dentro de [0, 1]: fuera de
@@ -1145,6 +1218,15 @@ void main() {
     }
     colA = epAplicar(colA, eA); sinA = epAplicar(sinA, eA);
     colB = epAplicar(colB, eB); sinB = epAplicar(sinB, eB);
+  }
+  // Visual acuity enhancement (relieve): también textural y una ganancia de luminancia; la ganancia sale
+  // de la imagen sin Geometry y se aplica igual al fondo de la capa. Si las dos fases leen el mismo punto,
+  // se calcula una vez.
+  if (u_rlAmt > 0.0) {
+    float gA = rlGanancia(sinA, s + oA);
+    float gB = oA == oB ? gA : rlGanancia(sinB, s + oB);
+    colA *= gA; sinA *= gA;
+    colB *= gB; sinB *= gB;
   }
   //    Color shifting (ADR 0010): después de Geometry, porque también lo tiñe (orden de ADR 0005: Geometry,
   //    colores, color shifting). Al fondo de la capa se le aplica igual, así la capa sigue siendo solo Geometry.

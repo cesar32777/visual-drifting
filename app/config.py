@@ -108,6 +108,10 @@ DEFAULT_SETTINGS = {
     "epGray": 0.4,
     "epEpisode": 0.0,
     "epCalm": 0.0,
+    # Visual acuity enhancement (relieve): rlAmt = 0 lo apaga
+    "rlAmt": 0.0,
+    "rlScale": 0.4,
+    "rlLight": 0.6,
     # Melting y Flowing (ADR 0010): mlAmt = 0 y flAmt = 0 los apagan; todos arrancan en 0
     "mlAmt": 0.0,
     "mlStripes": 0.0,
@@ -139,6 +143,8 @@ DEFAULT_SETTINGS = {
     "crCard": False,
     "epOn": True,
     "epCard": False,
+    "rlOn": True,
+    "rlCard": False,
     "mlOn": True,
     "mlCard": False,
     "flOn": True,
@@ -147,7 +153,7 @@ DEFAULT_SETTINGS = {
 
 # Ojo de cada tarjeta -> intensidad de su efecto. Con el ojo cerrado el efecto no se dibuja, pero sus
 # valores se guardan en meta.json.
-EFFECT_SWITCHES = {"geoOn": "geoAmt", "epOn": "epAmt", "csOn": "csAmt", "crOn": "crAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
+EFFECT_SWITCHES = {"geoOn": "geoAmt", "epOn": "epAmt", "rlOn": "rlAmt", "csOn": "csAmt", "crOn": "crAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
 
 
 def effective_settings(settings: dict) -> dict:

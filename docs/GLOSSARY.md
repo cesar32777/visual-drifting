@@ -90,6 +90,14 @@ _Avoid_: jeroglíficos, grabado, encaje fundido, Geometry (para este concepto)
 Variación sutil del tono de todo el cuadro que va y vuelve con el tiempo, distinta en zonas grandes del cuadro. Es un efecto textural.
 _Avoid_: cambio de color, hue shift, manchas
 
+**Visual acuity enhancement**:
+Lo que ya tiene relieve (corteza, ladrillo, tejas) se ve con más relieve: la luminancia de cada píxel sube o baja según cuánto difiere de sus vecinos, más una luz rasante. Lo liso y el cielo no cambian, y el borde de un objeto no se contornea porque solo pasa el detalle simétrico (Compuerta de simetría). Es un efecto textural. El nombre es el de PsychonautWiki.
+_Avoid_: relieve, nitidez, sharpen, unsharp mask
+
+**Compuerta de simetría**:
+En el Visual acuity enhancement, la parte del detalle que se repite a los dos lados de cada par de lecturas opuestas. Vale ~1 en una textura y ~0 junto a un borde, y solo deja pasar lo primero.
+_Avoid_: máscara de borde
+
 **Color replacement**:
 La luz de la imagen se lleva a una paleta falsa de pocos colores (o a un solo tinte, o a gris), de forma grande y sostenida. Puede cubrir todo el cuadro o zonas grandes y aparecer a ratos. No oscila como el Color shifting. Incluye Color tinting y Color depression del wiki. Es un efecto textural.
 _Avoid_: reemplazo de color, paleta, tinte
@@ -109,7 +117,7 @@ _Avoid_: estelas, motion blur
 ### Pila de efectos
 
 **Pila de efectos**:
-El orden fijo en que el motor aplica los efectos: texturales (Geometry, Environmental patterning, colores, color shifting), luego visual drifting, luego lente (Visual acuity suppression, Diffraction). Cada efecto se enciende y apaga por separado.
+El orden fijo en que el motor aplica los efectos: texturales (Geometry, Environmental patterning, Visual acuity enhancement, colores, color shifting, Color replacement), luego visual drifting, luego lente (Visual acuity suppression, Diffraction). Cada efecto se enciende y apaga por separado.
 _Avoid_: capas, cadena, pipeline
 
 **Efecto textural**:

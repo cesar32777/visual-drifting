@@ -85,6 +85,10 @@ const PARAMS = [
   ['epGray',    'Gris',       0, 1,  0.01, 0.4, 'Cuánto se agrisa la superficie bajo el motivo.'],
   ['epEpisode', 'Episodio',   0, 20, 0.1,  0,   'Duración de cada aparición en s, con ±20 % de azar; cada una trae otros motivos.'],
   ['epCalm',    'Calma',      0, 30, 0.1,  0,   'Segundos sin motivos entre apariciones; 0 = siempre visible.'],
+  // Visual acuity enhancement (relieve): rlAmt en 0 lo apaga
+  ['rlAmt',     'Intensidad',  0, 1, 0.01, 0,   'Cuánto más relieve toma lo que ya tiene relieve; lo liso y el cielo no cambian.'],
+  ['rlScale',   'Escala',      0, 1, 0.01, 0.4, '0 = grano fino (poros, hojas); 1 = relieve grueso (bloques, piedras).'],
+  ['rlLight',   'Luz rasante', 0, 1, 0.01, 0.6, 'Peso de la luz rasante desde arriba a la izquierda, que ilumina un lado de cada relieve y oscurece el otro.'],
 ];
 const PARAM_BY_KEY = Object.fromEntries(PARAMS.map((p) => [p[0], p]));
 
@@ -116,6 +120,14 @@ const EFFECTS = [
     presets: [
       ['Grabado', { epAmt: 0.8, epScale: 3, epGrain: 0.75, epGray: 0.4, epEpisode: 0, epCalm: 0 }],
       ['A ratos', { epAmt: 0.8, epScale: 3, epGrain: 0.75, epGray: 0.4, epEpisode: 6, epCalm: 5 }],
+    ],
+  },
+  {
+    id: 'rl', name: 'Visual acuity enhancement', block: 'Textural', amp: 'rlAmt', on: 'rlOn', card: 'rlCard',
+    main: ['rlAmt', 'rlScale', 'rlLight'],
+    adv: [],
+    presets: [
+      ['Relieve', { rlAmt: 0.7, rlScale: 0.4, rlLight: 0.6 }],
     ],
   },
   {
