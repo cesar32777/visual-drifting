@@ -12,6 +12,10 @@ que calcula Blender, las mismas que interpola Cycles en render_malla.py --suave.
 
     "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" -b --factory-startup \
         --python herramientas/posicion/malla_vista_previa.py -- --pase <carpeta de render_malla.py> [--triangulos 1000000]
+
+--extra <ply> [...] une otras mallas del mismo mundo antes de reducir, por ejemplo malla/relleno_vda.ply de la cadena
+(el relleno VDA fijo al mundo, ~10 % del cuadro en la calle), para que la vista previa muestre también el fondo. Donde
+las dos mallas se pisan gana la más cercana (prueba de profundidad); el render final, en cambio, usa la del pase.
 """
 import argparse
 import json
@@ -32,6 +36,7 @@ def main():
     ap.add_argument("--pase", required=True, help="carpeta de render_malla.py (con render.json)")
     ap.add_argument("--triangulos", type=int, default=1_000_000)
     ap.add_argument("--salida", help="por defecto <pase>/vista_previa")
+    ap.add_argument("--extra", nargs="+", default=[], help="otras mallas PLY del mismo mundo que se unen antes de reducir")
     a = ap.parse_args(argv)
     t0 = time.time()
     info = json.load(open(os.path.join(a.pase, "render.json"), encoding="utf-8"))
@@ -40,6 +45,10 @@ def main():
 
     V, F = malla_ply.leer(info["malla"])
     V = malla_ply.xyz(V)
+    for ruta in a.extra:
+        Ve, Fe = malla_ply.leer(ruta)
+        F = np.concatenate([F, Fe + len(V)])
+        V = np.concatenate([V, malla_ply.xyz(Ve)])
     bpy.ops.wm.read_factory_settings(use_empty=True)
     me = bpy.data.meshes.new("malla")
     me.vertices.add(len(V))
@@ -82,7 +91,7 @@ def main():
         f.write(pos.tobytes())
         f.write(nrm.tobytes())
         f.write(idx.astype("<u4").tobytes())
-    res = dict(malla=info["malla"], vertices=nv, triangulos=nf, triangulos_origen=len(F), ratio=round(ratio, 6),
+    res = dict(malla=info["malla"], extra=a.extra, vertices=nv, triangulos=nf, triangulos_origen=len(F), ratio=round(ratio, 6),
                formato="float32 pos (n,3) | float32 normal (n,3) | uint32 indices (m,3), little endian",
                bytes=os.path.getsize(os.path.join(salida, "malla.bin")),
                s_carga=round(t_carga, 1), s_reducir=round(t_reducir, 1), s_total=round(time.time() - t0, 1))
