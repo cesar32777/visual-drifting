@@ -57,7 +57,7 @@ const PARAMS = [
   // Diffraction (lente, ADR 0005): dfAmt en 0 lo apaga
   ['dfAmt',     'Intensidad', 0, 1,  0.01, 0,   'Fuerza de los colores del espectro en lo brillante.'],
   ['dfWidth',   'Ancho',      0.2, 5, 0.1, 1.5, 'Ancho del espectro alrededor de lo brillante, en % del alto.'],
-  ['dfThresh',  'Umbral',     0.3, 0.95, 0.01, 0.7, 'Luminancia desde la que algo cuenta como brillante: más alto = solo lo más brillante.'],
+  ['dfThresh',  'Umbral',     0.3, 0.95, 0.01, 0.46, 'Brillo de la parte blanca del color desde el que algo cuenta como luz: más alto = solo lo más blanco y brillante.'],
   // Geometry: geoAmt en 0 lo apaga
   ['geoAmt',    'Intensidad',          0, 1,  0.01, 0,   'Cuánto se ve el patrón sobre la imagen.'],
   ['geoScale',  'Densidad',            1, 40, 0.1,  3.5, 'Cuántas celdas caben: más alto = patrón más chico.'],
@@ -152,7 +152,7 @@ const EFFECTS = [
     main: ['dfAmt', 'dfWidth'],
     adv: ['dfThresh'],
     presets: [
-      ['Moderada', { dfAmt: 0.5, dfWidth: 1.5, dfThresh: 0.7 }],
+      ['Moderada', { dfAmt: 0.5, dfWidth: 1.5, dfThresh: 0.46 }],
     ],
   },
 ];

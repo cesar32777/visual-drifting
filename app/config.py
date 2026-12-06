@@ -121,7 +121,7 @@ DEFAULT_SETTINGS = {
     "vaCalm": 0.0,
     "dfAmt": 0.0,
     "dfWidth": 1.5,
-    "dfThresh": 0.7,
+    "dfThresh": 0.46,
     # Panel de efectos (ADR 0010): ojo (On) y tarjeta en el panel (Card) de cada efecto
     "geoOn": True,
     "geoCard": False,
