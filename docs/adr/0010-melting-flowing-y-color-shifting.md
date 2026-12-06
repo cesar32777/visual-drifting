@@ -50,3 +50,4 @@ César quiere los efectos de las referencias de Loka Vision en la app de video. 
   1. Un agente hace el Melting y el Flowing juntos, porque comparten el campo.
   2. Después va el Color shifting.
 - **Validación:** MP4 lado a lado de la calle (Pexels 9834836) y del bosque de «resurrection» con los valores medidos, contra el original. Los mira César.
+- Color shifting construido (2026-12-05): se aplica después de Geometry en el bloque textural, así que también tiñe el patrón; gira el tono en Oklab y conserva la luminancia. Las zonas quedan fijas en la imagen y el drifting las arrastra. Medido: con intensidad 0 la salida es idéntica; en la foto, 13–15° de amplitud y 2,5 s de periodo; el brillo cambia menos de 1 %. Sin verificar: tiempo por cuadro. Prueba en `D:/drifting-video/pruebas/2026-12-05-color-shifting/`.

@@ -29,6 +29,11 @@ const QUALITY = {
 // Parámetros de los efectos: [clave, etiqueta, min, max, paso, por defecto, tooltip].
 // La clave es la de meta.json y la del uniform (u_<clave>): no se renombra.
 const PARAMS = [
+  // Color shifting (ADR 0010): csAmt en 0 lo apaga
+  ['csAmt',    'Amplitud', 0, 45, 0.5,  0, 'Cuántos grados se desvía el tono hacia cada lado. Loka: 15.'],
+  ['csPeriod', 'Ciclo',    0, 10, 0.1,  0, 'Segundos que tarda el tono en ir y volver; 0 = quieto. Loka: 2,5.'],
+  ['csZones',  'Zonas',    0, 6,  0.1,  0, 'Cuántas zonas de color caben a lo alto: más alto = manchas más chicas; 0 = todo el cuadro igual. Loka: 1,5.'],
+  ['csPhase',  'Desfase',  0, 1,  0.01, 0, 'Cuánto se desfasan las zonas vecinas, en vueltas; 0,5 = una sube mientras la otra baja. Loka: 0,5.'],
   // Melting (ADR 0010): mlAmt en 0 lo apaga
   ['mlAmt',     'Intensidad', 0,  3,  0.01, 0, 'Amplitud de la ola, en % del alto del cuadro. Loka: 1,2.'],
   ['mlStripes', 'Franjas',    0,  12, 0.1,  0, 'Cuántas franjas de signo alterno caben a lo alto. Loka: 4,5.'],
@@ -79,6 +84,15 @@ const EFFECTS = [
     presets: [
       ['Mosaico', GEO_BASE],
       ['Hexagonal', { ...GEO_BASE, geoHex: 0.6, geoKal: 0.5 }],
+    ],
+  },
+  {
+    id: 'cs', name: 'Color shifting', block: 'Textural', amp: 'csAmt', on: 'csOn', card: 'csCard',
+    main: ['csAmt', 'csPeriod'],
+    adv: ['csZones', 'csPhase'],
+    presets: [
+      // ADR 0010 y D:/drifting-video/pruebas/2026-11-28-referencia-lokavision/ANALISIS.md §4
+      ['Loka', { csAmt: 15, csPeriod: 2.5, csZones: 1.5, csPhase: 0.5 }],
     ],
   },
   {

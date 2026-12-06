@@ -88,6 +88,11 @@ DEFAULT_SETTINGS = {
     "geoHex": 0.0,
     "geoKal": 0.0,
     "geoPersp": 1.0,
+    # Color shifting (ADR 0010): csAmt = 0 lo apaga; todos arrancan en 0
+    "csAmt": 0.0,
+    "csPeriod": 0.0,
+    "csZones": 0.0,
+    "csPhase": 0.0,
     # Melting y Flowing (ADR 0010): mlAmt = 0 y flAmt = 0 los apagan; todos arrancan en 0
     "mlAmt": 0.0,
     "mlStripes": 0.0,
@@ -106,6 +111,8 @@ DEFAULT_SETTINGS = {
     # Panel de efectos (ADR 0010): ojo (On) y tarjeta en el panel (Card) de cada efecto
     "geoOn": True,
     "geoCard": False,
+    "csOn": True,
+    "csCard": False,
     "mlOn": True,
     "mlCard": False,
     "flOn": True,
@@ -114,7 +121,7 @@ DEFAULT_SETTINGS = {
 
 # Ojo de cada tarjeta -> intensidad de su efecto. Con el ojo cerrado el efecto no se dibuja, pero sus
 # valores se guardan en meta.json.
-EFFECT_SWITCHES = {"geoOn": "geoAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
+EFFECT_SWITCHES = {"geoOn": "geoAmt", "csOn": "csAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
 
 
 def effective_settings(settings: dict) -> dict:

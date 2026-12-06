@@ -258,6 +258,9 @@ def _configure_program_static(
     _set_uniform(prog, "u_parallax", parallax)
     for key in ("geoAmt", "geoScale", "geoSpeed", "geoColor", "geoDetail", "geoPulse", "geoFuse", "geoSurf", "geoHex", "geoKal", "geoPersp"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))
+    # Color shifting (ADR 0010)
+    for key in ("csAmt", "csPeriod", "csZones", "csPhase"):
+        _set_uniform(prog, f"u_{key}", float(settings[key]))
     # Melting y Flowing (ADR 0010)
     for key in ("mlAmt", "mlStripes", "mlPeriod", "mlTravel", "mlHoriz", "mlDir", "mlNear", "mlDepthPh",
                 "flAmt", "flScale", "flTwist", "flTwistSpeed", "flEpisode", "flCalm"):

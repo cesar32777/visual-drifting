@@ -39,6 +39,12 @@ uniform float u_posOn;
 // Capa de Geometry con alfa (ADR 0003): 0 = el render de siempre; 1 = sale la capa (RGB recto, A)
 // que, puesta en modo normal sobre el render con Geometry apagado, da el render horneado.
 uniform int   u_capa;
+// Color shifting (ADR 0010): el tono va y vuelve con el tiempo, desfasado por zonas grandes de la imagen.
+// Textural (ADR 0005): se evalúa en la coordenada de origen y el drifting lo arrastra. u_csAmt = 0 lo apaga.
+uniform float u_csAmt;       // amplitud: grados de tono hacia cada lado (Loka: 15)
+uniform float u_csPeriod;    // ciclo: segundos de ida y vuelta (0 = quieto en su desvío)
+uniform float u_csZones;     // zonas: tamaño del campo de fase, en celdas a lo alto (0 = todo el cuadro en fase)
+uniform float u_csPhase;     // desfase entre zonas vecinas, en vueltas (0,5 = una sube mientras la otra baja)
 // Melting (ADR 0010): ola de desplazamiento en coordenadas de pantalla. u_mlAmt = 0 lo apaga.
 uniform float u_mlAmt;       // intensidad: amplitud en % del alto
 uniform float u_mlStripes;   // franjas de signo alterno a lo alto (medias ondas)
@@ -533,6 +539,37 @@ vec4 capaSobre(vec3 b, vec3 o) {
   return vec4(clamp(b + d / al, 0.0, 1.0), al);
 }
 
+// Color shifting (ADR 0010): gira el tono en Oklab y después reescala el RGB lineal para que la luminancia Y
+// quede igual (la L de Oklab sola dejaba moverse la Y hasta ~1 %). La fase sale de un ruido suave fijo sobre la imagen (muv: la misma
+// textura en espejo), así cada zona grande oscila con su propio retraso.
+vec3 csLin(vec3 c) { c = max(c, 0.0); return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+vec3 csSrgb(vec3 c) { c = max(c, 0.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+vec3 colorShift(vec3 c, vec2 q, float t) {
+  vec2 p = (muv(q) - 0.5) * vec2(u_aspect, 1.0);
+  float n = u_csZones > 0.0 ? noised(p * u_csZones + vec2(17.3, 41.9), 0.0).x : 0.0;   // ~±0,5 entre zonas
+  float w = u_csPeriod > 0.0 ? 6.2831853 * t / u_csPeriod : 1.5707963;
+  float h = radians(u_csAmt) * sin(w + 6.2831853 * u_csPhase * 2.0 * n);
+  vec3 l0 = csLin(c);
+  vec3 lms = pow(l0 * mat3(0.4122214708, 0.5363325363, 0.0514459929,
+                                0.2119034982, 0.6806995451, 0.1073969566,
+                                0.0883024619, 0.2817188376, 0.6299787005), vec3(1.0 / 3.0));
+  vec3 lab = lms * mat3(0.2104542553, 0.7936177850, -0.0040720468,
+                        1.9779984951, -2.4285922050, 0.4505937099,
+                        0.0259040371, 0.7827717662, -0.8086757660);
+  float ch = cos(h), sh = sin(h);
+  lab.yz = vec2(ch * lab.y - sh * lab.z, sh * lab.y + ch * lab.z);
+  lms = lab * mat3(1.0, 0.3963377774, 0.2158037573,
+                   1.0, -0.1055613458, -0.0638541728,
+                   1.0, -0.0894841775, -1.2914855480);
+  vec3 lin = (lms * lms * lms) * mat3(4.0767416621, -3.3077115913, 0.2309699292,
+                                      -1.2684380046, 2.6097574011, -0.3413193965,
+                                      -0.0041960863, -0.7034186147, 1.7076147010);
+  lin = clamp(lin, 0.0, 1.0);
+  const vec3 CS_Y = vec3(0.2126, 0.7152, 0.0722);
+  lin *= dot(l0, CS_Y) / max(dot(lin, CS_Y), 1e-6);
+  return csSrgb(clamp(lin, 0.0, 1.0));
+}
+
 void main() {
   if (u_view == 1) { outColor = vec4(vec3(depthAt(v_uv, 0.0)), 1.0); return; }
 
@@ -595,6 +632,16 @@ void main() {
   if (u_geoAmt > 0.0) {
     colA = geoConPase(colA, s + oA);
     colB = geoConPase(colB, s + oB);
+  }
+  //    Color shifting (ADR 0010): después de Geometry, porque también lo tiñe (orden de ADR 0005: Geometry,
+  //    colores, color shifting). Al fondo de la capa se le aplica igual, así la capa sigue siendo solo Geometry.
+  if (u_csAmt > 0.0) {
+    colA = colorShift(colA, s + oA, t);
+    colB = colorShift(colB, s + oB, t);
+    if (u_capa == 1) {
+      sinA = colorShift(sinA, s + oA, t);
+      sinB = colorShift(sinB, s + oB, t);
+    }
   }
   float wA = 0.5 - 0.5 * cos(phA * 6.2831853);
   vec3 col = mix(colB, colA, wA);
