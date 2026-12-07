@@ -911,10 +911,11 @@ void epSuperficie(vec2 q, out vec3 P, out vec3 w, out float surf, out float kf) 
   P *= u_epScale;
 }
 // tex = color de la imagen en q sin otros efectos. Devuelve x = ganancia de luminancia, y = cuánto
-// agrisar; epAplicar los pone sobre el color (con o sin Geometry encima). Recibe la superficie de
+// agrisar; epAplicar los pone sobre el color (con o sin Geometry encima); z = máscara del motivo (|M| por
+// la aparición), con la que el relieve se aparta de los motivos. Recibe la superficie de
 // epSuperficie y las derivadas de P en pantalla (Px, Py), que main toma fuera de toda rama: aquí dentro
 // no hay ninguna derivada, así main puede saltarse la segunda fase cuando es igual a la primera.
-vec2 envPattern(vec3 tex, vec2 q, vec3 P, vec3 Px, vec3 Py, vec3 w, float surf, float kf) {
+vec3 envPattern(vec3 tex, vec2 q, vec3 P, vec3 Px, vec3 Py, vec3 w, float surf, float kf) {
   // Aparición: episodios como los del Flowing (±20 % de azar); cada uno trae otros motivos.
   float env = 1.0, seed = 0.0;
   if (u_epEpisode > 0.0 && u_epCalm > 0.0) {
@@ -923,7 +924,7 @@ vec2 envPattern(vec3 tex, vec2 q, vec3 P, vec3 Px, vec3 Py, vec3 w, float surf, 
     float x = (u_time - seed * S) / min(u_epEpisode * (0.8 + 0.4 * hash(vec2(seed, 11.0))), S);
     env = smoothstep(0.0, 0.25, x) * (1.0 - smoothstep(0.75, 1.0, x));
   }
-  if (env <= 0.0 || surf <= 0.0) return vec2(1.0, 0.0);
+  if (env <= 0.0 || surf <= 0.0) return vec3(1.0, 0.0, 0.0);
   // cada plano con su desplazamiento: los motivos de una cara no siguen en la otra
   // (un solo epPlano dentro de un bucle, por el tamaño del shader en ANGLE: ver epPlano)
   vec4 Lp = vec4(0.0);
@@ -944,7 +945,7 @@ vec2 envPattern(vec3 tex, vec2 q, vec3 P, vec3 Px, vec3 Py, vec3 w, float surf, 
   float Lc = luma(textureLod(u_tex, muv(q), log2(max(0.006 / u_texel.y, 1.0))).rgb);
   float dev = L - Lc, a = u_epAmt * env;
   float Ln = L + a * (u_epGrain * (EP_GRANO * M * abs(dev) - abs(M) * dev) + EP_BASE * M * L);
-  return vec2(clamp(Ln / max(L, 1e-3), 0.5, 1.7), clamp(a * u_epGray * abs(M), 0.0, 1.0));
+  return vec3(clamp(Ln / max(L, 1e-3), 0.5, 1.7), clamp(a * u_epGray * abs(M), 0.0, 1.0), abs(M) * env);
 }
 vec3 epAplicar(vec3 c, vec2 e) {
   // al aclarar, ningún canal pasa de 1: recortar un canal cambiaría el tono
@@ -953,75 +954,93 @@ vec3 epAplicar(vec3 c, vec2 e) {
   return mix(c, vec3(luma(c)), e.y);
 }
 
-// ---------- Visual acuity enhancement (relieve) ----------
-// Lo que ya tiene relieve se ve con más relieve. Textural, en la coordenada de origen, y solo luminancia
-// (una ganancia por píxel, así el tono y la saturación no cambian). Dos fuentes de relieve a escala
-// media que se suman: (a) el detalle de la imagen, luma del mip fino menos su promedio en un anillo;
-// (b) ese promedio como altura, iluminado con una luz rasante desde arriba a la izquierda (el
-// «repujado» de las referencias). No usa la normal del pase de posición: los bultos de 10-20 px de la
-// malla salían como manchas en los muros lisos (T78); así vale igual con y sin pase.
-// Más relieve donde ya hay: la ganancia es proporcional al desvío, y un umbral suave (0,03-0,07 de luma)
-// deja lo liso y el cielo intactos (su desvío no pasa de ~0,01). Sin halos: el promedio del anillo es
-// bilateral (las lecturas que difieren mucho del centro, las del otro lado de un borde fuerte, casi no
-// cuentan), así el lado claro de un tejado no se aclara contra el cielo; y donde el anillo es todo borde
-// (contraste muy grande) el efecto se apaga. Medido en 2026-12-06-relieve (T78).
-// Bordes de contraste medio (T78b): el anillo se lee en un mip más grueso que el centro, así que junto a un
-// objeto delgado u oscuro (el farol) el promedio sale más oscuro aunque el píxel sea pared lisa, y el
-// bilateral no lo separa porque en ese mip el contraste ya bajó: salía un contorno claro. Ahora el detalle
-// (a) pasa por una compuerta de simetría: con el centro en el mismo mip que el anillo, se mira cada par de
-// lecturas opuestas; una cresta o un valle (la textura) difiere de los dos lados con el mismo signo, el
-// píxel junto a un borde solo de uno. La luz (b) se satura en 0,02 (el gradiente de una silueta es mucho
-// mayor que el de la textura), pasa por la misma compuerta y se apaga donde el rango del anillo pasa de
-// 0,08-0,16 (el borde de un globo claro sobre la pared salía como un arco claro).
-uniform float u_rlAmt;       // intensidad (0 lo apaga por completo)
-uniform float u_rlScale;     // escala: 0 = grano fino, 1 = relieve grueso
-uniform float u_rlLight;     // peso de la luz rasante (b) frente al detalle (a)
-const float RL_C0 = 0.035, RL_C1 = 0.07, RL_G = 5.3, RL_S = 0.13, RL_SIGR = 0.15;
-const float RL_SIM0 = 0.03, RL_SIM1 = 0.2, RL_LUZ = 0.02;
-float rlGanancia(vec3 c, vec2 q) {
-  // nivel del mip fino, independiente de la resolución: u_lod = log2(lado mayor / 256)
-  float lf = max(0.0, u_lod - 2.9 + mix(0.3, 3.5, u_rlScale)), lc = lf + 1.0;
-  vec2 e = u_texel * exp2(lf) * 2.5;                                 // radio del anillo: 2,5 texeles del mip fino
-  float Lf = luma(textureLod(u_tex, muv(q), lf).rgb);
-  float Lc = luma(textureLod(u_tex, muv(q), lc).rgb);                // centro en el mip del anillo (simetría)
-  // anillo de 8 lecturas en el mip lf + 1, en 4 pares opuestos, con peso bilateral: promedio y gradiente del
-  // mismo lado del borde
-  float sw = 0.0, swl = 0.0, lo = 1.0, hi = 0.0, sl = 0.0, dp = 0.0;
-  vec2 swd = vec2(0.0), swld = vec2(0.0);
+// ---------- Visual acuity enhancement (filtro de relieve) y Forma (normales) ----------
+// Visual acuity enhancement (T85) es solo un filtro de imagen sobre todo el cuadro: sube el contraste del relieve de
+// todo lo que aparece (ladrillo, adoquín, juntas, hojas), sin pase de normales ni compuertas de profundidad, así
+// funciona en cualquier item y en la foto. Como en Loka «bleach», cada pieza queda con su canto claro hacia la luz y
+// su canto oscuro del otro lado. Es la luma de la imagen en el mip de ~1 px a 1280 de ancho (no el desenfoque de
+// T78) tomada como altura: un anillo de 8 lecturas da su pendiente hacia la luz (el repujado) y su desvío del
+// promedio bilateral (oscurece juntas y aclara crestas). Con la luz de frente pesa el desvío y con la rasante el
+// repujado. u_rlScale cambia el tamaño del anillo (y el mip, cuando crece): 0,4 = 1,25 px a 1280 de ancho, el de T84.
+// Las siluetas fuertes (rango del anillo > 0,2) no se tocan: sin raya clara alrededor del farol. Donde hay motivo de
+// Environmental patterning (su máscara) no hay relieve.
+// Forma (normales), efecto aparte y apagado por defecto: la forma grande del pase de normales del item
+// (app/pase_normales.py) sombreada con su propia luz rasante. Se sombrea solo la parte fina de la normal,
+// n - n suavizada, así una pared entera inclinada no se aclara ni oscurece: solo sus bultos y sus juntas. Sin pase
+// no hace nada, ni donde el pase no tiene normal ((0, 0, 0): el cielo) ni en lo lejano de la profundidad (cielo de
+// VDA). Lo que sale de la profundidad y del pase cambia de un cuadro a otro (parpadea), por eso no va en el filtro.
+// Los dos son una ganancia de luminancia por píxel (el tono no cambia), en la coordenada de origen como los demás
+// efectos texturales, encima del eco y de Geometry y debajo de Environmental patterning; sus desvíos se suman.
+uniform sampler2D u_nrm;     // pase de normales: rgb = n * 0,5 + 0,5 (cámara: x der., y arriba, z hacia la cámara)
+uniform float u_nrmOn;       // 0 = sin pase: Forma (normales) no hace nada
+uniform vec2  u_ntexel;      // 1 / tamaño del pase de normales
+uniform float u_rlAmt;       // Visual acuity enhancement: intensidad (0 lo apaga por completo)
+uniform float u_rlScale;     // escala del anillo: 0 = 0,7 px, 0,4 = 1,25 px, 1 = 2,9 px a 1280 de ancho
+uniform float u_rlLight;     // luz rasante: 0 = de frente (oscurece juntas y bordes), 1 = casi tangente desde arriba a la izquierda
+uniform float u_nfAmt;       // Forma (normales): intensidad (0 lo apaga por completo)
+uniform float u_nfScale;     // sigma del suavizado que separa la parte fina de la normal (0 = 2 px, 1 = 22 px a 720 de alto)
+uniform float u_nfLight;     // luz rasante de la forma, como u_rlLight
+const float RL_K = 3.0, RL_S = 0.4;
+const float RL_FR = 1.25, RL_FG = 5.0, RL_FS = 0.07, RL_FSIG = 0.12;
+vec3 rlN(vec2 q, float lod) { return textureLod(u_nrm, muv(q), lod).rgb * 2.0 - 1.0; }
+// Filtro: desvío de luma (aditivo) del relieve de cada pieza en q; a = ángulo de la luz con el eje de la cámara.
+float rlFina(vec2 q, float a) {
+  float ls = mix(-0.8, 1.2, u_rlScale);                              // log2 de la escala (0 = 1,25 px, la de T84)
+  float lf = max(0.0, u_lod - 2.32 + max(ls, 0.0));                  // mip 0 a 1280 de ancho, el mismo tamaño a otras
+  vec2 e = u_texel * exp2(lf) * RL_FR * exp2(min(ls, 0.0));
+  float L0 = luma(textureLod(u_tex, muv(q), lf).rgb);
+  float sw = 0.0, swl = 0.0, lo = L0, hi = L0;
+  vec2 gr = vec2(0.0);
   for (int i = 0; i < 4; i++) {
-    float a = 0.7853982 * float(i) + 0.3926991;
-    vec2 dir = vec2(cos(a), sin(a));
-    float l1 = luma(textureLod(u_tex, muv(q + dir * e), lc).rgb);
-    float l2 = luma(textureLod(u_tex, muv(q - dir * e), lc).rgb);
-    float k1 = (l1 - Lf) / RL_SIGR, w1 = exp(-k1 * k1);
-    float k2 = (l2 - Lf) / RL_SIGR, w2 = exp(-k2 * k2);
+    float b = 0.7853982 * float(i);
+    vec2 dir = vec2(cos(b), sin(b));
+    float l1 = luma(textureLod(u_tex, muv(q + dir * e), lf).rgb);
+    float l2 = luma(textureLod(u_tex, muv(q - dir * e), lf).rgb);
+    gr += (l1 - l2) * dir;
+    float k1 = (l1 - L0) / RL_FSIG, k2 = (l2 - L0) / RL_FSIG;
+    float w1 = exp(-k1 * k1), w2 = exp(-k2 * k2);
     sw += w1 + w2; swl += w1 * l1 + w2 * l2;
-    swd += (w1 - w2) * dir; swld += (w1 * l1 - w2 * l2) * dir;
     lo = min(lo, min(l1, l2)); hi = max(hi, max(l1, l2));
-    sl += l1 + l2;
-    // par de cresta o valle: el centro difiere de los dos lados con el mismo signo; cuenta el menor
-    float u1 = Lc - l1, u2 = Lc - l2;
-    dp += u1 * u2 > 0.0 ? sign(u1) * min(abs(u1), abs(u2)) : 0.0;
   }
-  float m = swl / max(sw, 1e-3);
-  vec2 gr = (swld - m * swd) * 0.25;
-  // compuerta de simetría: detalle por pares frente al detalle con el promedio simple (~1 en una cresta,
-  // ~0 junto a un borde)
-  float gt = smoothstep(RL_SIM0, RL_SIM1, abs(dp * 0.25) / (abs(Lc - sl * 0.125) + 0.01));
-  // (b) luz desde arriba a la izquierda (y hacia abajo en la imagen): se ilumina la cara que mira a la luz,
-  // la que sube hacia la derecha y hacia abajo
-  float Dl = u_rlLight * 0.7071 * (gr.x + gr.y);
-  Dl = RL_LUZ * tanh(Dl / RL_LUZ) * gt;
-  Dl *= 1.0 - smoothstep(0.08, 0.16, hi - lo);                       // anillo con rango de silueta (globo): sin luz
-  float q8 = clamp(sw * 0.5, 0.0, 1.0);                              // casi sin vecinos parecidos: no se toca
-  float Dv = (Lf - m + Dl) * q8;                                     // desvío sin compuerta: decide qué es liso
-  float D = (gt * (Lf - m) + Dl) * q8;                               // (a) detalle a escala media + (b)
-  float d = u_rlAmt * RL_G * D * smoothstep(RL_C0, RL_C1, abs(Dv)); // proporcional, sin lo liso
-  float s = u_rlAmt * RL_S;
-  d = s * tanh(d / s);                                               // saturación suave del desvío
-  d *= 1.0 - smoothstep(0.40, 0.70, hi - lo);                        // anillo todo borde: sin halo
-  float L = luma(c);
-  float g = max(L + d, 0.0) / max(L, 1e-3);
+  float det = L0 - swl / max(sw, 1e-3);                              // cresta (+) o junta (-)
+  // luz desde arriba a la izquierda (en q, y crece hacia abajo): se aclara la cara que sube hacia abajo a la derecha
+  float emb = 0.1768 * (gr.x + gr.y);
+  float D = cos(a) * det + sin(a) * emb;
+  float d = RL_FS * tanh(u_rlAmt * RL_FG * D / RL_FS);
+  return d * smoothstep(0.002, 0.006, abs(D)) * (1.0 - smoothstep(0.2, 0.4, hi - lo));
+}
+// Forma (normales): desvío relativo de luminancia en q, ya con sus compuertas (cielo, sin normal).
+float nfForma(vec2 q) {
+  float w = smoothstep(0.05, 0.10, depthAt(q, u_dfine));
+  if (w <= 0.0) return 0.0;
+  vec3 n = rlN(q, 0.0);
+  w *= smoothstep(0.5, 0.8, length(n));
+  if (w <= 0.0) return 0.0;
+  // n suavizada: centro y 8 lecturas en un anillo de radio sigma, en el mip de sigma / 2 (la normal sí se
+  // suaviza; la imagen no). El vector medio se normaliza: lo que no tiene normal no acorta la media.
+  float sg = exp2(mix(1.0, 4.46, u_nfScale)) / (720.0 * u_ntexel.y);  // sigma en texeles del pase
+  float lod = max(0.0, log2(0.5 * sg));
+  vec2 r = sg * u_ntexel;
+  vec3 nb = rlN(q, lod);
+  for (int i = 0; i < 8; i++) {
+    float b = 0.7853982 * float(i);
+    nb += 0.6 * rlN(q + vec2(cos(b), sin(b)) * r, lod);
+  }
+  vec3 hp = normalize(n) - normalize(nb + vec3(0.0, 0.0, 1e-4));
+  float a = mix(0.35, 1.40, u_nfLight);                              // ángulo de la luz con el eje de la cámara
+  vec3 L = vec3(-0.7071 * sin(a), 0.7071 * sin(a), cos(a));
+  float sh = dot(hp, L) * (1.0 - smoothstep(0.5, 0.9, length(hp)));   // siluetas (salto de normal): sin raya
+  return w * RL_S * tanh(u_nfAmt * RL_K * sh / RL_S);
+}
+// m = máscara de Environmental patterning en q (1 = motivo pleno: sin relieve)
+float rlGanancia(vec3 c, vec2 q, float m) {
+  float w = 1.0 - smoothstep(0.5, 0.9, m);
+  if (w <= 0.0) return 1.0;
+  float d = 0.0;
+  if (u_nfAmt > 0.0 && u_nrmOn > 0.0) d += nfForma(q);
+  // filtro: desvío de luma a ganancia relativa (el piso de 0,04 evita multiplicar el negro)
+  if (u_rlAmt > 0.0) d += rlFina(q, mix(0.35, 1.40, u_rlLight)) / max(luma(c), 0.04);
+  float g = max(1.0 + d * w, 0.0);
   // al aclarar, ningún canal pasa de 1: recortar un canal cambiaría el tono
   return g > 1.0 ? min(g, max(1.0, 1.0 / max(max(c.r, max(c.g, c.b)), 1e-3))) : g;
 }
@@ -1319,6 +1338,8 @@ void main() {
   }
   // Environmental patterning: también textural y en la coordenada de origen. Es una ganancia de
   // luminancia, así vale igual con o sin Geometry encima; el fondo de la capa de Geometry lo lleva.
+  // Se calcula aquí y se aplica después del relieve: su máscara (z) aparta el relieve de los motivos.
+  vec3 eA = vec3(1.0, 0.0, 0.0), eB = eA;
   if (u_epAmt > 0.0) {
     vec3 pA, pB, tA, tB;
     float sfA, sfB, kA, kB;
@@ -1327,25 +1348,26 @@ void main() {
     vec3 pAx = dFdx(pA), pAy = dFdy(pA), pBx = dFdx(pB), pBy = dFdy(pB);
     // Las dos fases pasan por un solo envPattern dentro de un bucle (tamaño del shader en ANGLE: ver
     // epPlano). Donde el flujo no mueve nada las dos fases leen el mismo punto: el motivo se calcula una vez.
-    vec2 eA = vec2(1.0, 0.0), eB = eA;
     for (int f = 0; f < 2; f++) {
       bool b = f == 1;
       if (b && oA == oB) { eB = eA; break; }
-      vec2 e = envPattern(b ? sinB : sinA, s + (b ? oB : oA), b ? pB : pA, b ? pBx : pAx, b ? pBy : pAy,
+      vec3 e = envPattern(b ? sinB : sinA, s + (b ? oB : oA), b ? pB : pA, b ? pBx : pAx, b ? pBy : pAy,
                           b ? tB : tA, b ? sfB : sfA, b ? kB : kA);
       if (b) eB = e; else eA = e;
     }
-    colA = epAplicar(colA, eA); sinA = epAplicar(sinA, eA);
-    colB = epAplicar(colB, eB); sinB = epAplicar(sinB, eB);
   }
-  // Visual acuity enhancement (relieve): también textural y una ganancia de luminancia; la ganancia sale
-  // de la imagen sin Geometry y se aplica igual al fondo de la capa. Si las dos fases leen el mismo punto,
-  // se calcula una vez.
-  if (u_rlAmt > 0.0) {
-    float gA = rlGanancia(sinA, s + oA);
-    float gB = oA == oB ? gA : rlGanancia(sinB, s + oB);
+  // Visual acuity enhancement (filtro de relieve de la imagen) y Forma (normales, del pase): texturales, una ganancia
+  // de luminancia encima del eco y de Geometry y debajo de Environmental patterning. Se aplica igual al fondo de la
+  // capa. Si las dos fases leen el mismo punto, se calcula una vez.
+  if (u_rlAmt > 0.0 || (u_nfAmt > 0.0 && u_nrmOn > 0.0)) {
+    float gA = rlGanancia(sinA, s + oA, eA.z);
+    float gB = oA == oB ? gA : rlGanancia(sinB, s + oB, eB.z);
     colA *= gA; sinA *= gA;
     colB *= gB; sinB *= gB;
+  }
+  if (u_epAmt > 0.0) {
+    colA = epAplicar(colA, eA.xy); sinA = epAplicar(sinA, eA.xy);
+    colB = epAplicar(colB, eB.xy); sinB = epAplicar(sinB, eB.xy);
   }
   //    Color shifting (ADR 0010): después de Geometry, porque también lo tiñe (orden de ADR 0005: Geometry,
   //    colores, color shifting). Al fondo de la capa se le aplica igual, así la capa sigue siendo solo Geometry.
@@ -1377,6 +1399,8 @@ void main() {
   }
   float wA = 0.5 - 0.5 * cos(phA * 6.2831853);
   vec3 col = mix(colB, colA, wA);
+  // vista de diagnóstico: la máscara de Environmental patterning que aparta al relieve (medida de T82)
+  if (u_view == 2) { outColor = vec4(vec3(mix(eB.z, eA.z, wA)), 1.0); return; }
   // Capa de Geometry: la misma mezcla de fases con y sin Geometry, así la capa sale ya deformada
   // por el drifting. Con el pase de posición (ADR 0011), su cobertura entra en geoConPase como el
   // peso del pase UV y la capa la hereda sin tocar esto.

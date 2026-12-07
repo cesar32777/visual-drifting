@@ -144,6 +144,10 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
                 self._serve_campo_eco(req_path[len("/campo_eco/"):], send_body=send_body)
                 return
 
+            if req_path.startswith("/normales/"):
+                self._serve_normales(req_path[len("/normales/"):], send_body=send_body)
+                return
+
             if req_path.startswith("/media/"):
                 rel = req_path[len("/media/"):]
                 target = _safe_resolve(VIDEOS_DIR, rel)
@@ -220,6 +224,29 @@ class _MediaRequestHandler(BaseHTTPRequestHandler):
             self._send_error_text(HTTPStatus.NOT_FOUND, "No encontrado")
             return
         self._serve_file(carpeta / nombre, allow_range=False, send_body=send_body)
+
+    def _serve_normales(self, rest: str, *, send_body: bool) -> None:
+        """Pase de normales para la vista previa del relieve (app/pase_normales.py): /normales/<item>/vista.mp4 (video)
+        y /normales/<item>/frame_00000.png (foto). El pase puede vivir fuera del item."""
+        from app import library, pase_normales
+
+        item_id, _, nombre = rest.partition("/")
+        try:
+            item_dir = library._validate_item_id(item_id)
+            carpeta = pase_normales.carpeta_del_item(item_dir, library.load_meta(item_dir))
+        except ValueError:
+            self._send_error_text(HTTPStatus.FORBIDDEN, "Ruta no permitida")
+            return
+        except FileNotFoundError as exc:
+            self._send_error_text(HTTPStatus.NOT_FOUND, str(exc))
+            return
+        if carpeta is None:
+            self._send_error_text(HTTPStatus.NOT_FOUND, "El item no tiene pase de normales")
+            return
+        if nombre not in ("vista.mp4", "frame_00000.png"):
+            self._send_error_text(HTTPStatus.NOT_FOUND, "No encontrado")
+            return
+        self._serve_file(carpeta / nombre, allow_range=nombre == "vista.mp4", send_body=send_body)
 
     def _send_no_cache_headers(self) -> None:
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")

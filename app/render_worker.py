@@ -24,7 +24,7 @@ import numpy as np
 import OpenEXR
 from PIL import Image, ImageOps
 
-from app import campo_eco
+from app import campo_eco, pase_normales
 from app.config import CHECKPOINTS, DEFAULT_SETTINGS, QUALITY, SHADERS_DIR
 from app.library import load_meta, save_meta_atomic
 from app.pase_posicion import PasePosicion
@@ -79,6 +79,9 @@ def _coerce_bool(val: object) -> bool:
     raise ValueError(f"Invalid boolean setting value: {val!r}")
 
 
+_DEFAULTS = DEFAULT_SETTINGS
+
+
 def _parse_settings(raw_arg: str) -> dict:
     stripped = raw_arg.strip()
     if not stripped.startswith("{") and len(stripped) < 260:
@@ -89,8 +92,8 @@ def _parse_settings(raw_arg: str) -> dict:
     if not isinstance(parsed, dict):
         raise ValueError("Settings JSON must be an object")
 
-    merged = dict(DEFAULT_SETTINGS)
-    for key, default_val in DEFAULT_SETTINGS.items():
+    merged = dict(_DEFAULTS)
+    for key, default_val in _DEFAULTS.items():
         if key not in parsed:
             continue
         val = parsed[key]
@@ -268,8 +271,8 @@ def _configure_program_static(
     # Environmental patterning
     for key in ("epAmt", "epScale", "epGrain", "epGray", "epEpisode", "epCalm"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))
-    # Visual acuity enhancement (relieve)
-    for key in ("rlAmt", "rlScale", "rlLight"):
+    # Visual acuity enhancement (filtro de relieve de la imagen) y Forma (normales, del pase de normales)
+    for key in ("rlAmt", "rlScale", "rlLight", "nfAmt", "nfScale", "nfLight"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))
     # Symmetrical texture repetition (eco de contornos)
     for key in ("strAmt", "strSpacing", "strReach", "strFringe", "strGrow"):
@@ -330,6 +333,7 @@ def _render_video(
     calidad: str = "estandar",
     posicion_info: tuple[Path, Path] | None = None,
     posicion_out: dict | None = None,
+    normales: tuple | None = None,
 ) -> tuple[int, int, float, int]:
     src_w = int(meta["width"])
     src_h = int(meta["height"])
@@ -476,6 +480,9 @@ def _render_video(
                 t_pos, t_pos_n = pos.texturas(rendered)
                 tex_pos.write(t_pos.tobytes())
                 tex_pos_n.write(t_pos_n.tobytes())
+            if normales is not None and normales[0] is not None:
+                normales[1].write(normales[0].textura(rendered).tobytes())
+                normales[1].build_mipmaps()
 
             _set_uniform(prog, "u_time", float(rendered) / fps)
             fbo.use()
@@ -764,6 +771,11 @@ def main() -> int:
         # se lee con el pase de posición, que solo se carga en video.
         con_pase = kind == "video" and carpeta_posicion_del_item(item_dir, meta) is not None
         campo_used = campo_eco.atar(ctx, prog, campo_eco.carpeta_del_item(item_dir, meta), con_pase)
+        # Pase de normales (Forma (normales)): solo se carga con ese efecto encendido; sin pase, u_nrmOn = 0 y no hace
+        # nada. Visual acuity enhancement no lo usa.
+        normales = pase_normales.atar(
+            ctx, prog, pase_normales.carpeta_del_item(item_dir, meta) if float(settings["nfAmt"]) > 0 else None)
+        normales_used = normales[0].resumen() if normales[0] is not None else None
 
         pase_used: dict = {}
         posicion_used: dict = {}
@@ -786,6 +798,7 @@ def main() -> int:
                 args.calidad,
                 carpeta_posicion_del_item(item_dir, meta),
                 posicion_used,
+                normales,
             )
         else:
             out_w, out_h, fps, frames_rendered = _render_photo(
@@ -844,6 +857,8 @@ def main() -> int:
                 render_entry["capa_geometry"] = capa_info
             if campo_used:
                 render_entry["campo_eco"] = campo_used
+            if normales_used:
+                render_entry["normales"] = normales_used
             if args.calidad != "estandar":
                 render_entry["calidad"] = args.calidad
             fresh_meta = load_meta(item_dir)
@@ -870,6 +885,7 @@ def main() -> int:
                     **({"pase_posicion": posicion_used} if posicion_used else {}),
                     **({"capa_geometry": capa_info} if capa_info else {}),
                     **({"campo_eco": campo_used} if campo_used else {}),
+                    **({"normales": normales_used} if normales_used else {}),
                 },
             }
         )

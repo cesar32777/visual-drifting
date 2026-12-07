@@ -108,10 +108,18 @@ DEFAULT_SETTINGS = {
     "epGray": 0.4,
     "epEpisode": 0.0,
     "epCalm": 0.0,
-    # Visual acuity enhancement (relieve): rlAmt = 0 lo apaga
+    # Visual acuity enhancement (T85): filtro de relieve sobre todo el cuadro, sacado de la imagen (sin pase ni
+    # profundidad); rlAmt = 0 lo apaga. rlScale = tamaño del relieve (0 = 0,7 px, 0,4 = 1,25 px, 1 = 2,9 px a 1280
+    # de ancho); rlLight = luz de frente (0) a rasante desde arriba a la izquierda (1).
     "rlAmt": 0.0,
     "rlScale": 0.4,
     "rlLight": 0.6,
+    # Forma (normales): la forma grande del pase de normales del item (app/pase_normales.py); nfAmt = 0 lo apaga y
+    # sin pase no hace nada. nfScale = sigma de la parte fina de la normal (0 = 2 px, 1 = 22 px a 720 de alto);
+    # nfLight = luz, como rlLight.
+    "nfAmt": 0.0,
+    "nfScale": 0.4,
+    "nfLight": 0.6,
     # Symmetrical texture repetition, eco de contornos (strAmt = 0 lo apaga)
     "strAmt": 0.0,
     "strSpacing": 0.03,
@@ -151,6 +159,8 @@ DEFAULT_SETTINGS = {
     "epCard": False,
     "rlOn": True,
     "rlCard": False,
+    "nfOn": True,
+    "nfCard": False,
     "strOn": True,
     "strCard": False,
     "mlOn": True,
@@ -161,7 +171,7 @@ DEFAULT_SETTINGS = {
 
 # Ojo de cada tarjeta -> intensidad de su efecto. Con el ojo cerrado el efecto no se dibuja, pero sus
 # valores se guardan en meta.json.
-EFFECT_SWITCHES = {"geoOn": "geoAmt", "epOn": "epAmt", "rlOn": "rlAmt", "strOn": "strAmt", "csOn": "csAmt", "crOn": "crAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
+EFFECT_SWITCHES = {"geoOn": "geoAmt", "epOn": "epAmt", "rlOn": "rlAmt", "nfOn": "nfAmt", "strOn": "strAmt", "csOn": "csAmt", "crOn": "crAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
 
 
 def effective_settings(settings: dict) -> dict:

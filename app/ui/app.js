@@ -85,10 +85,14 @@ const PARAMS = [
   ['epGray',    'Gris',       0, 1,  0.01, 0.4, 'Cuánto se agrisa la superficie bajo el motivo.'],
   ['epEpisode', 'Episodio',   0, 20, 0.1,  0,   'Duración de cada aparición en s, con ±20 % de azar; cada una trae otros motivos.'],
   ['epCalm',    'Calma',      0, 30, 0.1,  0,   'Segundos sin motivos entre apariciones; 0 = siempre visible.'],
-  // Visual acuity enhancement (relieve): rlAmt en 0 lo apaga
-  ['rlAmt',     'Intensidad',  0, 1, 0.01, 0,   'Cuánto más relieve toma lo que ya tiene relieve; lo liso y el cielo no cambian.'],
-  ['rlScale',   'Escala',      0, 1, 0.01, 0.4, '0 = grano fino (poros, hojas); 1 = relieve grueso (bloques, piedras).'],
-  ['rlLight',   'Luz rasante', 0, 1, 0.01, 0.6, 'Peso de la luz rasante desde arriba a la izquierda, que ilumina un lado de cada relieve y oscurece el otro.'],
+  // Visual acuity enhancement: filtro de relieve sobre todo el cuadro, sacado de la imagen; rlAmt en 0 lo apaga
+  ['rlAmt',     'Intensidad',  0, 1, 0.01, 0,   'Cuánto sube el contraste del relieve de todo lo que aparece (ladrillo, adoquín, juntas, hojas). Sale de la imagen: funciona en cualquier item y en la foto.'],
+  ['rlScale',   'Escala',      0, 1, 0.01, 0.4, 'Tamaño del relieve que se marca: 0 = solo lo más fino (poros, grano); 1 = piezas más grandes (adoquines, bloques).'],
+  ['rlLight',   'Luz rasante', 0, 1, 0.01, 0.6, '0 = luz de frente (oscurece juntas y bordes); 1 = luz casi tangente desde arriba a la izquierda, que ilumina un lado de cada relieve y oscurece el otro.'],
+  // Forma (normales): la forma grande del pase de normales del item; nfAmt en 0 lo apaga; sin pase no hace nada
+  ['nfAmt',     'Intensidad',  0, 1, 0.01, 0,   'Cuánto se sombrea la forma grande de las superficies (cornisas, marcos, celosías) con el pase de normales del item (herramientas/normales/): sin él no hace nada. El cielo no cambia.'],
+  ['nfScale',   'Escala',      0, 1, 0.01, 0.4, 'Tamaño de la forma que se sombrea: 0 = solo lo más fino de la normal; 1 = también los bultos grandes (bloques, molduras).'],
+  ['nfLight',   'Luz rasante', 0, 1, 0.01, 0.6, '0 = luz de frente; 1 = luz casi tangente desde arriba a la izquierda.'],
   // Symmetrical texture repetition (eco de contornos): strAmt en 0 lo apaga
   ['strAmt',     'Intensidad', 0,     1,    0.01,  0,     'Cuánto se ven las líneas que repiten el borde de cada pieza (pide el campo del eco: herramientas/piezas/campo_eco.py).'],
   ['strSpacing', 'Separación', 0.01,  0.06, 0.001, 0.03,  'Distancia entre líneas, en altos de imagen sobre una superficie cercana (más lejos crece con la distancia).'],
@@ -134,6 +138,16 @@ const EFFECTS = [
     adv: [],
     presets: [
       ['Relieve', { rlAmt: 0.7, rlScale: 0.4, rlLight: 0.6 }],
+      ['Juntas', { rlAmt: 0.8, rlScale: 0.25, rlLight: 0.2 }],
+      ['Rasante', { rlAmt: 0.7, rlScale: 0.6, rlLight: 0.9 }],
+    ],
+  },
+  {
+    id: 'nf', name: 'Forma (normales)', block: 'Textural', amp: 'nfAmt', on: 'nfOn', card: 'nfCard',
+    main: ['nfAmt', 'nfScale', 'nfLight'],
+    adv: [],
+    presets: [
+      ['Forma', { nfAmt: 0.7, nfScale: 0.4, nfLight: 0.6 }],
     ],
   },
   {
@@ -676,6 +690,95 @@ async function loadCampoEco(gen) {
   }
 }
 
+// Pase de normales de Forma (normales) (app/pase_normales.py): en video, un <video> aparte con
+// vista.mp4 que sigue al de la vista previa; en foto, frame_00000.png. Va en la unidad NRM_UNIT con mipmaps (el shader
+// suaviza la normal, no la imagen). Sin pase, u_nrm queda en la unidad 0 como u_pos y u_nrmOn = 0: Forma (normales)
+// no hace nada. Visual acuity enhancement no lo usa.
+const NRM_UNIT = 6;
+const normales = { tex: null, ready: false, video: null, w: 1, h: 1, lastT: -1 };
+
+function freeNormales() {
+  normales.ready = false;
+  normales.lastT = -1;
+  if (normales.video) {
+    clearVideoElement(normales.video);
+    normales.video = null;
+  }
+}
+
+function uploadNormales(source, w, h) {
+  if (!normales.tex) normales.tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + NRM_UNIT);
+  gl.bindTexture(gl.TEXTURE_2D, normales.tex);
+  if (normales.w !== w || normales.h !== h || normales.lastT < 0) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  } else {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  }
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.activeTexture(gl.TEXTURE0);
+  normales.w = w;
+  normales.h = h;
+}
+
+async function loadNormales(gen) {
+  const base = `/normales/${encodeURIComponent(currentItem.id)}`;
+  try {
+    if (currentItem.kind === 'video') {
+      const v = document.createElement('video');
+      v.muted = true;
+      v.playsInline = true;
+      v.preload = 'auto';
+      v.crossOrigin = 'anonymous';
+      v.src = withCacheBust(`${base}/vista.mp4`);
+      await new Promise((resolve, reject) => {
+        v.addEventListener('loadeddata', resolve, { once: true });
+        v.addEventListener('error', () => reject(new Error('No se pudo cargar el pase de normales (vista.mp4).')), { once: true });
+      });
+      if (gen !== loadGeneration) { clearVideoElement(v); return; }
+      normales.video = v;
+      normales.lastT = -1;
+      uploadNormales(v, v.videoWidth, v.videoHeight);
+      normales.lastT = v.currentTime;
+    } else {
+      const im = await loadImagePromise(`${base}/frame_00000.png`);
+      if (gen !== loadGeneration) return;
+      normales.lastT = -1;
+      uploadNormales(im, im.naturalWidth, im.naturalHeight);
+      normales.lastT = 0;
+    }
+    normales.ready = true;
+  } catch (err) {
+    if (gen !== loadGeneration) return;
+    console.error(err);
+    addItemWarning(err.message || String(err));
+  }
+}
+
+// El video de normales sigue al de la vista previa: corre con él y se corrige si se aleja más de 0,15 s; en pausa
+// se busca el mismo instante. Sube el cuadro cuando cambia, solo con Forma (normales) encendida.
+function syncNormales(vid) {
+  const nv = normales.video;
+  if (!nv || !normales.ready || !vid) return;
+  nv.loop = vid.loop;
+  if (!vid.paused) {
+    if (nv.paused) nv.play().catch(() => {});
+    nv.playbackRate = vid.playbackRate;
+    if (!nv.seeking && Math.abs(nv.currentTime - vid.currentTime) > 0.15) nv.currentTime = vid.currentTime;
+  } else {
+    if (!nv.paused) nv.pause();
+    if (!nv.seeking && Math.abs(nv.currentTime - vid.currentTime) > 1e-3) nv.currentTime = vid.currentTime;
+  }
+  if (P.nfAmt > 0 && FX.nfOn && nv.readyState >= 2 && !nv.seeking && nv.currentTime !== normales.lastT) {
+    uploadNormales(nv, nv.videoWidth, nv.videoHeight);
+    normales.lastT = nv.currentTime;
+  }
+}
+
 function freePasePos() {
   pasePos.ready = false;
   pasePos.gen += 1;
@@ -909,6 +1012,12 @@ function draw(seconds) {
     gl.uniform1i(U.u_pos, on ? POS_UNIT : 0);
     gl.uniform1i(U.u_posN, on ? POS_UNIT + 1 : 0);
   }
+  if (U.u_nrmOn) {
+    const on = normales.ready && !!normales.tex;
+    gl.uniform1f(U.u_nrmOn, on ? 1.0 : 0.0);
+    gl.uniform1i(U.u_nrm, on ? NRM_UNIT : 0);
+    if (on) gl.uniform2f(U.u_ntexel, 1 / Math.max(1, normales.w), 1 / Math.max(1, normales.h));
+  }
   if (U.u_strModo) {
     // el campo del mundo se lee con el pase de posición: sin la malla dibujada, el eco queda apagado
     const ci = campoEco.ready ? campoEco.info : null;
@@ -1071,6 +1180,7 @@ function frameLoop(now) {
           videoFrameDirty = false;
         }
         shaderSeconds = curT;
+        syncNormales(vid);
       }
       if (!isScrubbing) updateTransportUi();
     } else if (previewMode === 'photo') {
@@ -1731,6 +1841,11 @@ async function loadItemPreview() {
   freePasePos();
   freeCampoEco();
   if (currentItem && currentItem.campo_eco) loadCampoEco(gen);
+  freeNormales();
+  if (currentItem && currentItem.normales) loadNormales(gen);
+  else if (currentItem && ((currentItem.settings || {}).nfAmt || 0) > 0) {
+    addItemWarning('Forma (normales): el item no tiene pase de normales (herramientas/normales/); el efecto no hace nada.');
+  }
   lastUploadedVideoTime = -1;
   videoFrameDirty = false;
   plainVideoSize = { w: 0, h: 0 };

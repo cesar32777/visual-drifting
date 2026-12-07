@@ -91,11 +91,11 @@ Variación sutil del tono de todo el cuadro que va y vuelve con el tiempo, disti
 _Avoid_: cambio de color, hue shift, manchas
 
 **Visual acuity enhancement**:
-Lo que ya tiene relieve (corteza, ladrillo, tejas) se ve con más relieve: la luminancia de cada píxel sube o baja según cuánto difiere de sus vecinos, más una luz rasante. Lo liso y el cielo no cambian, y el borde de un objeto no se contornea porque solo pasa el detalle simétrico (Compuerta de simetría). Es un efecto textural. El nombre es el de PsychonautWiki.
+Lo que ya tiene relieve (corteza, ladrillo, adoquín, tejas) se ve con más relieve: un filtro sobre todo el cuadro que sube el contraste del relieve de la imagen con una luz rasante. No usa profundidad ni normales; solo lo frenan las siluetas fuertes y la zona de Environmental patterning. La forma grande (cornisas, marcos) es otro efecto, Forma (normales). Es un efecto textural. El nombre es el de PsychonautWiki.
 _Avoid_: relieve, nitidez, sharpen, unsharp mask
 
 **Compuerta de simetría**:
-En el Visual acuity enhancement, la parte del detalle que se repite a los dos lados de cada par de lecturas opuestas. Vale ~1 en una textura y ~0 junto a un borde, y solo deja pasar lo primero.
+En el Visual acuity enhancement de T78, la parte del detalle que se repite a los dos lados de cada par de lecturas opuestas. Vale ~1 en una textura y ~0 junto a un borde, y solo deja pasar lo primero. Ya no está en el shader desde T82 (2026-12-06).
 _Avoid_: máscara de borde
 
 **Color replacement**:
@@ -208,6 +208,14 @@ _Estado_: congelado (ADR 0011; no se extiende).
 **Reconstrucción densa**:
 La escena del clip convertida en un punto 3D por cada píxel, y no solo en unos planos, calculada sin trabajo manual.
 _Avoid_: entorno 3D, nube de puntos (para el concepto completo)
+
+**Pase de normales**:
+Secuencia por cuadro con la orientación de la superficie de cada píxel, vista desde la cámara del cuadro, sacada de un modelo de normales (Marigold). Forma (normales) toma de ahí la forma grande. No trae las juntas de ladrillo.
+_Avoid_: normal map, mapa de normales
+
+**Forma (normales)**:
+Efecto textural que da relieve a la forma grande de la escena (cornisas, marcos, celosías, farol) desde el Pase de normales, con una luz rasante. Va apagado por defecto y no toca el cielo. Nombre provisional.
+_Avoid_: relieve de normales
 
 **Pase de posición**:
 Secuencia por cuadro que dice, por cada píxel visible, en qué punto de la reconstrucción densa está y hacia dónde mira su superficie. Geometry se tiende con eso sobre cualquier superficie. Reemplaza al pase UV.
