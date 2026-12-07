@@ -242,6 +242,8 @@ vec2 flowingAt(vec2 q, float t) {
 // Cuánto más grande que un píxel ve Geometry su huella: 1 = nítido. Lo fija main() antes de Geometry
 // con el radio del desenfoque, así el patrón pierde sus capas finas a la par que la imagen.
 float g_vaM = 1.0;
+// Altura de lo que pinta la última llamada de Geometry y del eco (0..1): el relieve de VAE la repuja (T88).
+float g_geoH = 0.0, g_strH = 0.0;
 
 // Envolvente de los episodios de Visual acuity suppression: la misma forma que la del Flowing, con su
 // propio azar.
@@ -587,6 +589,8 @@ vec3 geometryEn(vec3 base, vec2 q, vec4 ps, vec4 pn, const int modo) {
     surf *= 1.0 - u_geoHex * smoothstep(0.05, 0.12, joint);
   }
   float a = u_geoAmt * mix(1.0, pulse, u_geoPulse) * mix(1.0, surf, u_geoSurf);
+  // altura para el relieve de VAE (T88): casi lineal en f; con line (borde neto) el relieve parpadeaba (T88: 0,51 contra 0,34)
+  g_geoH = clamp(a * smoothstep(-1.0, 1.2, f), 0.0, 1.0);
   vec3 tint = geoPalette(t * 0.07 + u_geoColor * (hue * 1.6 + f * 0.25 + D * 0.5));
 
   // a) Velo de color: tiñe la superficie y le suma brillo propio
@@ -643,12 +647,16 @@ vec3 geoConPase(vec3 base, vec2 q) {
   if (u_posOn > 0.0) {
     vec4 ps = textureLod(u_pos, muv(q), 0.0);
     vec4 pn = textureLod(u_posN, muv(q), 0.0);
-    return mix(base, geometryEn(base, q, ps, pn, 2), ps.w);
+    vec3 g = geometryEn(base, q, ps, pn, 2);
+    g_geoH *= ps.w;
+    return mix(base, g, ps.w);
   }
   vec3 g = geometry(base, q);
   if (u_paseOn > 0.0) {
+    float h0 = g_geoH;
     vec4 ps = textureLod(u_pase, muv(q), 0.0);
     g = mix(g, geometryEn(base, q, ps, vec4(0.0), 1), ps.z);
+    g_geoH = mix(h0, g_geoH, ps.z);
   }
   return g;
 }
@@ -1059,20 +1067,44 @@ float rspOnda(vec2 q) {
   float s = sin(6.2831853 * u_time / max(u_rspPeriod, 0.1) + phi);
   return s + 0.15 * (s * s - 1.0);
 }
-// m = máscara de Environmental patterning en q (1 = motivo pleno: sin relieve)
-float rlGanancia(vec3 c, vec2 q, float m) {
+// Relieve de lo pintado (T88): rlFina lee u_tex, así que las líneas del eco y de Geometry quedarían planas encima.
+// Su repujado sale de la pendiente de la altura de lo que pintan (g_geoH = intensidad · bandas f de Geometry, g_strH =
+// intensidad · línea del eco: campos suaves del propio patrón), tomada con las derivadas de pantalla en main (gratis:
+// Geometry ya las usa) y llevada a los ejes de q. Con la luma pintada en vez de la altura se colaba la textura de la
+// imagen (el velo suma tinte / base) y las derivadas, de a 2 × 2 píxeles, la dejaban en bloques que parpadeaban.
+// RL_HL pasa la altura a luma, medida contra la luma de referencia RL_LREF. Misma luz que rlFina; RL_GE pasa la
+// pendiente por px a la del anillo de rlFina (4 · 1,25 px · 0,1768 = 0,884) y la refuerza, y RL_FT es su tope (más
+// alto que RL_FS: con el tope del filtro el relieve de las bandas casi no se nota). Devuelve un desvío relativo.
+const float RL_GE = 3.0, RL_FT = 0.16, RL_LREF = 0.4, RL_HL = 0.25;
+float rlTrazo(vec2 g, float a) {
+  float D = sin(a) * RL_GE * (g.x + g.y);
+  return RL_FT * tanh(u_rlAmt * RL_FG * D / RL_FT) / RL_LREF;
+}
+// Ganancia sin recortar ningún canal al aclarar (recortar un canal cambiaría el tono).
+float rlTope(float d, float w, vec3 c) {
+  float g = max(1.0 + d * w, 0.0);
+  return g > 1.0 ? min(g, max(1.0, 1.0 / max(max(c.r, max(c.g, c.b)), 1e-3))) : g;
+}
+// c = color sin Geometry (con el eco), cc = con Geometry; m = máscara de Environmental patterning en q (1 = motivo
+// pleno: sin relieve); tr = pendientes de lo pintado en los ejes de q: xy = del eco (va en c y en cc), zw = del eco
+// más Geometry (va en cc). Devuelve la ganancia de c (x) y la de cc (y).
+vec2 rlGanancia(vec3 c, vec3 cc, vec2 q, float m, vec4 tr, bool trazo) {
   float w = 1.0 - smoothstep(0.5, 0.9, m);
-  if (w <= 0.0) return 1.0;
+  if (w <= 0.0) return vec2(1.0);
   // Evalúa Respiración antes de rlFina para ocultar la lectura de u_pos en paralelo con las lecturas de u_tex.
   float rsp = u_rspAmt > 0.0 ? 1.0 + u_rspAmt * rspOnda(q) : 1.0;
   float d = 0.0;
   if (u_nfAmt > 0.0 && u_nrmOn > 0.0) d += nfForma(q);
   // filtro: desvío de luma a ganancia relativa (el piso de 0,04 evita multiplicar el negro)
-  if (u_rlAmt > 0.0) d += rlFina(q, mix(0.35, 1.40, u_rlLight)) / max(luma(c), 0.04);
-  if (u_rspAmt > 0.0) d *= rsp;
-  float g = max(1.0 + d * w, 0.0);
-  // al aclarar, ningún canal pasa de 1: recortar un canal cambiaría el tono
-  return g > 1.0 ? min(g, max(1.0, 1.0 / max(max(c.r, max(c.g, c.b)), 1e-3))) : g;
+  float a = mix(0.35, 1.40, u_rlLight), lc = max(luma(c), 0.04);
+  if (u_rlAmt > 0.0) d += rlFina(q, a) / lc;
+  float dc = d;
+  if (trazo) {
+    d += rlTrazo(tr.xy, a);
+    dc += rlTrazo(tr.zw, a);
+  }
+  if (u_rspAmt > 0.0) { d *= rsp; dc *= rsp; }
+  return vec2(rlTope(d, w, c), rlTope(dc, w, cc));
 }
 
 // ---------- Symmetrical texture repetition: eco de contornos ----------
@@ -1130,6 +1162,7 @@ float strLinea(float x, float hw, float aa) { return 1.0 - smoothstep(hw - aa, h
 // c = color de la fase en q; qx, qy = derivadas en pantalla de q (main las toma fuera de toda rama). Devuelve el color
 // con las líneas del eco.
 vec3 strAplicar(vec3 c, vec2 q, vec2 qx, vec2 qy) {
+  g_strH = 0.0;
   // Crecimiento: el alcance sube de 0 al máximo en u_strGrow s (desde los bordes hacia afuera) y se apaga al final
   float g = 1.0;
   if (u_strGrow > 0.0) {
@@ -1175,6 +1208,7 @@ vec3 strAplicar(vec3 c, vec2 q, vec2 qx, vec2 qy) {
   float a = u_strAmt * surf * vis;
   float lmax = max(lin.r, max(lin.g, lin.b));
   if (a * lmax <= 0.0) return c;
+  g_strH = clamp(a * lmax, 0.0, 1.0);
   // cada copia con su tono (como las de Loka): del crema del borde a la paleta de Geometry hacia afuera
   vec3 tint = mix(vec3(0.95, 0.88, 0.75), geoPalette(0.17 * ring + 0.03 * u_time), 0.6);
   vec3 res = c * (1.0 - 0.35 * a * lmax) + a * lin * (0.25 + 0.85 * tint);
@@ -1352,21 +1386,24 @@ void main() {
   //    arrastra y lo deforma igual que a la foto.
   //    Symmetrical texture repetition (eco de contornos) va primero: sus líneas son parte de la superficie, y
   //    Geometry, Environmental patterning y los colores se pintan encima. Entra también en el fondo de la capa.
+  vec4 hP = vec4(0.0);   // alturas de lo pintado (T88): x, y = eco en A y B; z, w = Geometry en A y B
   if (u_strAmt > 0.0 && u_strModo > 0.0) {
     vec2 qA = s + oA, qB = s + oB;
     vec2 qAx = dFdx(qA), qAy = dFdy(qA), qBx = dFdx(qB), qBy = dFdy(qB);
     // Las dos fases pasan por un solo strAplicar en un bucle (tamaño del shader en ANGLE: ver epPlano)
     for (int f = 0; f < 2; f++) {
       bool b = f == 1;
-      if (b && oA == oB) { colB = colA; break; }
+      if (b && oA == oB) { colB = colA; hP.y = hP.x; break; }
       vec3 r = strAplicar(b ? colB : colA, b ? qB : qA, b ? qBx : qAx, b ? qBy : qAy);
-      if (b) colB = r; else colA = r;
+      if (b) { colB = r; hP.y = g_strH; } else { colA = r; hP.x = g_strH; }
     }
   }
   vec3 sinA = colA, sinB = colB;
   if (u_geoAmt > 0.0) {
     colA = geoConPase(colA, s + oA);
+    hP.z = g_geoH;
     colB = geoConPase(colB, s + oB);
+    hP.w = g_geoH;
   }
   // Environmental patterning: también textural y en la coordenada de origen. Es una ganancia de
   // luminancia, así vale igual con o sin Geometry encima; el fondo de la capa de Geometry lo lleva.
@@ -1391,11 +1428,24 @@ void main() {
   // Visual acuity enhancement (filtro de relieve de la imagen) y Forma (normales, del pase): texturales, una ganancia
   // de luminancia encima del eco y de Geometry y debajo de Environmental patterning. Se aplica igual al fondo de la
   // capa. Si las dos fases leen el mismo punto, se calcula una vez.
+  //    Las líneas del eco y de Geometry también llevan relieve (T88): su pendiente se toma aquí, fuera de toda rama
+  //    que no sea uniforme (las derivadas no valen dentro), en los ejes de q (y crece hacia abajo, como en rlFina).
+  bool trazo = u_rlAmt > 0.0 && (u_geoAmt > 0.0 || (u_strAmt > 0.0 && u_strModo > 0.0));
+  vec4 trA = vec4(0.0), trB = vec4(0.0);
+  if (trazo) {
+    vec2 qA = s + oA, qB = s + oB;
+    vec2 sA = vec2(dFdx(qA.x) < 0.0 ? -1.0 : 1.0, dFdy(qA.y) < 0.0 ? -1.0 : 1.0);
+    vec2 sB = vec2(dFdx(qB.x) < 0.0 ? -1.0 : 1.0, dFdy(qB.y) < 0.0 ? -1.0 : 1.0);
+    vec4 lA = RL_HL * vec4(hP.x, hP.x + hP.z, hP.y, hP.y + hP.w);
+    vec4 lx = dFdx(lA), ly = dFdy(lA);
+    trA = vec4(lx.x, ly.x, lx.y, ly.y) * sA.xyxy;
+    trB = vec4(lx.z, ly.z, lx.w, ly.w) * sB.xyxy;
+  }
   if (u_rlAmt > 0.0 || (u_nfAmt > 0.0 && u_nrmOn > 0.0)) {
-    float gA = rlGanancia(sinA, s + oA, eA.z);
-    float gB = oA == oB ? gA : rlGanancia(sinB, s + oB, eB.z);
-    colA *= gA; sinA *= gA;
-    colB *= gB; sinB *= gB;
+    vec2 gA = rlGanancia(sinA, colA, s + oA, eA.z, trA, trazo);
+    vec2 gB = oA == oB ? gA : rlGanancia(sinB, colB, s + oB, eB.z, trB, trazo);
+    colA *= gA.y; sinA *= gA.x;
+    colB *= gB.y; sinB *= gB.x;
   }
   if (u_epAmt > 0.0) {
     colA = epAplicar(colA, eA.xy); sinA = epAplicar(sinA, eA.xy);
