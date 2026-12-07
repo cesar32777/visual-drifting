@@ -120,6 +120,11 @@ DEFAULT_SETTINGS = {
     "nfAmt": 0.0,
     "nfScale": 0.4,
     "nfLight": 0.6,
+    # Respiración (T87): modula lento la desviación total del relieve (VAE + Forma), fijo a la superficie;
+    # rspAmt = 0 lo apaga. Sin VAE ni Forma activos no hace nada.
+    "rspAmt": 0.0,
+    "rspPeriod": 5.0,
+    "rspZones": 0.3,
     # Symmetrical texture repetition, eco de contornos (strAmt = 0 lo apaga)
     "strAmt": 0.0,
     "strSpacing": 0.03,
@@ -161,6 +166,8 @@ DEFAULT_SETTINGS = {
     "rlCard": False,
     "nfOn": True,
     "nfCard": False,
+    "rspOn": True,
+    "rspCard": False,
     "strOn": True,
     "strCard": False,
     "mlOn": True,
@@ -171,7 +178,7 @@ DEFAULT_SETTINGS = {
 
 # Ojo de cada tarjeta -> intensidad de su efecto. Con el ojo cerrado el efecto no se dibuja, pero sus
 # valores se guardan en meta.json.
-EFFECT_SWITCHES = {"geoOn": "geoAmt", "epOn": "epAmt", "rlOn": "rlAmt", "nfOn": "nfAmt", "strOn": "strAmt", "csOn": "csAmt", "crOn": "crAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
+EFFECT_SWITCHES = {"geoOn": "geoAmt", "epOn": "epAmt", "rlOn": "rlAmt", "nfOn": "nfAmt", "rspOn": "rspAmt", "strOn": "strAmt", "csOn": "csAmt", "crOn": "crAmt", "mlOn": "mlAmt", "flOn": "flAmt"}
 
 
 def effective_settings(settings: dict) -> dict:

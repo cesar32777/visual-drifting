@@ -93,6 +93,10 @@ const PARAMS = [
   ['nfAmt',     'Intensidad',  0, 1, 0.01, 0,   'Cuánto se sombrea la forma grande de las superficies (cornisas, marcos, celosías) con el pase de normales del item (herramientas/normales/): sin él no hace nada. El cielo no cambia.'],
   ['nfScale',   'Escala',      0, 1, 0.01, 0.4, 'Tamaño de la forma que se sombrea: 0 = solo lo más fino de la normal; 1 = también los bultos grandes (bloques, molduras).'],
   ['nfLight',   'Luz rasante', 0, 1, 0.01, 0.6, '0 = luz de frente; 1 = luz casi tangente desde arriba a la izquierda.'],
+  // Respiración (T87): el relieve (VAE + Forma) sube y baja lento, fijo a la superficie; rspAmt en 0 lo apaga
+  ['rspAmt',    'Fuerza',      0, 1,  0.01, 0,   'Cuánto sube y baja el relieve (Visual acuity enhancement + Forma) en cada respiración; sin relieve encendido no hace nada.'],
+  ['rspPeriod', 'Periodo',     1, 10, 0.1,  5,   'Segundos de un ciclo completo de respiración.'],
+  ['rspZones',  'Zonas',       0, 1,  0.01, 0.3, 'Desfase entre zonas grandes fijas a la superficie: 0 = todo el cuadro respira a la vez; 1 = zonas desfasadas hasta medio ciclo.'],
   // Symmetrical texture repetition (eco de contornos): strAmt en 0 lo apaga
   ['strAmt',     'Intensidad', 0,     1,    0.01,  0,     'Cuánto se ven las líneas que repiten el borde de cada pieza (pide el campo del eco: herramientas/piezas/campo_eco.py).'],
   ['strSpacing', 'Separación', 0.01,  0.06, 0.001, 0.03,  'Distancia entre líneas, en altos de imagen sobre una superficie cercana (más lejos crece con la distancia).'],
@@ -148,6 +152,14 @@ const EFFECTS = [
     adv: [],
     presets: [
       ['Forma', { nfAmt: 0.7, nfScale: 0.4, nfLight: 0.6 }],
+    ],
+  },
+  {
+    id: 'rsp', name: 'Respiración', block: 'Textural', amp: 'rspAmt', on: 'rspOn', card: 'rspCard',
+    main: ['rspAmt', 'rspPeriod', 'rspZones'],
+    adv: [],
+    presets: [
+      ['Respiración', { rspAmt: 0.4, rspPeriod: 5, rspZones: 0.3 }],
     ],
   },
   {

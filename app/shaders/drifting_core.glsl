@@ -1032,14 +1032,44 @@ float nfForma(vec2 q) {
   float sh = dot(hp, L) * (1.0 - smoothstep(0.5, 0.9, length(hp)));   // siluetas (salto de normal): sin raya
   return w * RL_S * tanh(u_nfAmt * RL_K * sh / RL_S);
 }
+// Respiración (T87): el relieve (Visual acuity enhancement + Forma) sube y baja lento, fijo a la superficie.
+// u_rspAmt = 0 lo apaga; sin VAE ni Forma activos no hace nada. Multiplica el desvío total por 1 + u_rspAmt·w,
+// con w en [-1, 1] (onda suave con pico apenas estrecho, periodo u_rspPeriod). Con u_rspZones > 0, la fase
+// varía por zonas grandes (~35 % del ancho) fijas al pase de posición (en foto, a la imagen), desfase máximo
+// u_rspZones·π, sin onda viajera. No toca u_breath (hinchazón vieja).
+uniform float u_rspAmt;      // fuerza: 0 lo apaga por completo
+uniform float u_rspPeriod;   // periodo en s (1..10, defecto 5)
+uniform float u_rspZones;    // zonas: 0 = todo el cuadro a la vez; 1 = desfase máximo ±π entre zonas
+// Campo de fase 3D suave y aperiódico (3 ondas suaves no colineales, zonas de ~35 % del ancho).
+float rspCampo(vec3 p) {
+  vec3 x = mat3(0.80, -0.32,  0.25,
+                0.29,  0.77, -0.34,
+                0.26,  0.33,  0.79) * p + vec3(0.13, 0.37, 0.65);
+  vec3 f = abs(fract(x) - 0.5) * 2.0;
+  vec3 s = f * f * (3.0 - 2.0 * f) * 2.0 - 1.0;
+  return clamp(0.5 * (s.x + s.y + s.z), -1.0, 1.0);
+}
+float rspOnda(vec2 q) {
+  float phi = 0.0;
+  if (u_rspZones > 0.0) {
+    vec4 ps = u_posOn > 0.0 ? textureLod(u_pos, muv(q), 0.0)
+                            : vec4((muv(q) - 0.5) * vec2(u_aspect, 1.0) * 1.2, 0.0, 1.0);
+    phi = (u_rspZones * 3.14159265) * ps.w * rspCampo(ps.xyz);
+  }
+  float s = sin(6.2831853 * u_time / max(u_rspPeriod, 0.1) + phi);
+  return s + 0.15 * (s * s - 1.0);
+}
 // m = máscara de Environmental patterning en q (1 = motivo pleno: sin relieve)
 float rlGanancia(vec3 c, vec2 q, float m) {
   float w = 1.0 - smoothstep(0.5, 0.9, m);
   if (w <= 0.0) return 1.0;
+  // Evalúa Respiración antes de rlFina para ocultar la lectura de u_pos en paralelo con las lecturas de u_tex.
+  float rsp = u_rspAmt > 0.0 ? 1.0 + u_rspAmt * rspOnda(q) : 1.0;
   float d = 0.0;
   if (u_nfAmt > 0.0 && u_nrmOn > 0.0) d += nfForma(q);
   // filtro: desvío de luma a ganancia relativa (el piso de 0,04 evita multiplicar el negro)
   if (u_rlAmt > 0.0) d += rlFina(q, mix(0.35, 1.40, u_rlLight)) / max(luma(c), 0.04);
+  if (u_rspAmt > 0.0) d *= rsp;
   float g = max(1.0 + d * w, 0.0);
   // al aclarar, ningún canal pasa de 1: recortar un canal cambiaría el tono
   return g > 1.0 ? min(g, max(1.0, 1.0 / max(max(c.r, max(c.g, c.b)), 1e-3))) : g;
@@ -1253,6 +1283,8 @@ vec3 colorReplace(vec3 c, float w) {
 
 void main() {
   if (u_view == 1) { outColor = vec4(vec3(depthAt(v_uv, 0.0)), 1.0); return; }
+  // vista de diagnóstico: onda w de Respiración en gris (0 = -1, 0,5 = 0, 1 = +1; medida de T87)
+  if (u_view == 3) { outColor = vec4(vec3(0.5 + 0.5 * rspOnda(v_uv)), 1.0); return; }
 
   vec2 A = vec2(u_aspect, 1.0);          // espacio isotrópico: alto de la imagen = 1
   vec2 p = v_uv * A;

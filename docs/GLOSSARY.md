@@ -31,8 +31,12 @@ Estilo de visual drifting en el que las formas cambian de tamaño y de figura si
 _Avoid_: deformación
 
 **Respiración**:
-Hinchazón lenta y amplia de toda la imagen, distinta en lo cercano y en lo lejano. Es el «breathing» de PsychonautWiki.
+El relieve (Visual acuity enhancement y Forma (normales)) sube y baja lento, como respirando, fijo a las superficies: cada zona lleva su fase pegada al mundo. No deforma la imagen ni cambia el brillo. Sin relieve encendido no hace nada.
 _Avoid_: pulso, latido, inflar
+
+**Hinchazón**:
+La imagen entera se infla y desinfla lento, distinta en lo cercano y lo lejano (el «breathing» de PsychonautWiki). Hasta T87 se llamaba Respiración; ADR 0010 la sacó de la interfaz y en el código sigue como `breath`, en 0.
+_Avoid_: respiración (para este concepto)
 
 **Flujo**:
 La dirección en la que se mueve cada punto de la imagen en un instante.
@@ -51,7 +55,7 @@ Patrones de formas simétricas y colores tendidos sobre las superficies de la es
 _Avoid_: patrones, mandalas, fractales, filtro
 
 **Pulsación**:
-Onda de brillo que recorre los patrones de Geometry de lo cercano a lo lejano. No mueve la imagen; eso es la respiración.
+Onda de brillo que recorre los patrones de Geometry de lo cercano a lo lejano. No mueve la imagen; eso es la hinchazón.
 _Avoid_: pulso, latido, respiración (para este concepto)
 
 **Fusión con la superficie**:

@@ -271,8 +271,8 @@ def _configure_program_static(
     # Environmental patterning
     for key in ("epAmt", "epScale", "epGrain", "epGray", "epEpisode", "epCalm"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))
-    # Visual acuity enhancement (filtro de relieve de la imagen) y Forma (normales, del pase de normales)
-    for key in ("rlAmt", "rlScale", "rlLight", "nfAmt", "nfScale", "nfLight"):
+    # Visual acuity enhancement (filtro de relieve de la imagen), Forma (normales) y Respiración (T87)
+    for key in ("rlAmt", "rlScale", "rlLight", "nfAmt", "nfScale", "nfLight", "rspAmt", "rspPeriod", "rspZones"):
         _set_uniform(prog, f"u_{key}", float(settings[key]))
     # Symmetrical texture repetition (eco de contornos)
     for key in ("strAmt", "strSpacing", "strReach", "strFringe", "strGrow"):
