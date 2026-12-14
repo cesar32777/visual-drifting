@@ -1,6 +1,6 @@
 # Visual Drifting con Profundidad
 
-Página web de un solo archivo ([index.html](index.html)) que anima una foto con el efecto de *visual drifting* / *melting* que se ve en estados psicodélicos. Las texturas fluyen, "respiran" y se derriten, y la distorsión crece mientras mantienes la mirada fija.
+Página web de un solo archivo ([index.html](index.html)) que anima una foto en tiempo real con flujo y distorsión (*visual drifting* / *melting*) respetando su profundidad, con shaders en WebGL2 y estimación de profundidad con IA. Las texturas fluyen, "respiran" y se derriten, y la distorsión crece mientras mantienes la mirada fija.
 
 El efecto respeta la profundidad de la foto:
 
@@ -237,3 +237,7 @@ Al abrir la página se genera por código un paisaje: cielo, cuatro cordilleras,
 - Los valores por defecto se calibraron con capturas estáticas, no comparando en movimiento con el video de referencia.
 
 El historial de decisiones, mediciones y pruebas está en [DESARROLLO.md](DESARROLLO.md).
+
+## Licencia
+
+[GPL-3.0](LICENSE). Puedes usar, estudiar, modificar y redistribuir el código, siempre que las versiones derivadas se publiquen con la misma licencia.
